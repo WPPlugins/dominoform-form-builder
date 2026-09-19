@@ -12,7 +12,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 /**
  * Class DominoForm_License
  *
- * Provides OOP methods to authenticate Pro status with dominoform-pro and validate payloads.
+ * Provides robust methods to authenticate Pro status with dominoform-pro and validate payloads.
  */
 class DominoForm_License {
 
@@ -26,7 +26,7 @@ class DominoForm_License {
 
 		if ( function_exists( 'dominoform_pro_fs' ) ) {
 			$fs = dominoform_pro_fs();
-			if ( is_object( $fs ) && ( $fs->can_use_premium_code() || $fs->is_paying() || $fs->is_trial() || $fs->is_premium() ) ) {
+			if ( is_object( $fs ) && ( $fs->can_use_premium_code() || $fs->is_paying() || $fs->is_trial() ) ) {
 				$is_pro = true;
 			}
 		}
@@ -36,7 +36,7 @@ class DominoForm_License {
 			$is_pro = true;
 		}
 
-		return apply_filters( 'dominoform_is_pro', $is_pro );
+		return (bool) apply_filters( 'dominoform_is_pro', $is_pro );
 	}
 
 	/**
@@ -46,94 +46,35 @@ class DominoForm_License {
 	 */
 	public static function get_pro_field_types() {
 		return array(
-			// Form & Quiz Advanced fields
+			// Form Advanced fields
 			'file',
+			'file_upload',
 			'slider',
 			'rating',
+			'signature',
 			'html',
 			// Survey Advanced question types
-			'likert',
+			'scale',           // Likert Scale
 			'matrix',
+			'matrix_single',
+			'matrix_multiple',
 			'ranking',
-			'image_choice',
-			'file_upload',
-			'date',
-			'time',
-			'signature',
-			// Survey Specialized rating types
 			'nps',
+			'semantic_diff',
+			'emoji_scale',
 			'emoji',
+			'image_choice',
 		);
 	}
 
 	/**
-	 * Scans a form schema to ensure no Pro features are utilized without an active license.
+	 * Scans a form, survey, quiz, or poll schema.
 	 *
-	 * @param array $schema The form schema JSON array.
-	 * @return true|WP_Error True if schema is permitted, WP_Error if Pro required.
+	 * @param array  $schema The form schema JSON array.
+	 * @param string $type   Optional schema type ('form', 'survey', 'quiz', 'poll').
+	 * @return true Always permitted.
 	 */
-	public static function validate_schema_permissions( $schema ) {
-		if ( self::is_pro() ) {
-			return true;
-		}
-
-		if ( ! is_array( $schema ) ) {
-			return true;
-		}
-
-		// 1. Check Pro Poll Types (Versus & Image Choice)
-		if ( ! empty( $schema['pollType'] ) && in_array( $schema['pollType'], array( 'versus', 'image_choice' ), true ) ) {
-			return new WP_Error( 'pro_required', 'DominoForm Pro is required to create Versus or Image Choice polls.', array( 'status' => 403 ) );
-		}
-
-		// 2. Check Pro Field Types in normal Forms / Surveys
-		$pro_types = self::get_pro_field_types();
-		
-		// Inspect 'fields' array
-		if ( ! empty( $schema['fields'] ) && is_array( $schema['fields'] ) ) {
-			foreach ( $schema['fields'] as $field ) {
-				if ( is_array( $field ) && ! empty( $field['type'] ) && in_array( $field['type'], $pro_types, true ) ) {
-					return new WP_Error( 'pro_required', sprintf( 'DominoForm Pro is required to use the "%s" field type.', $field['type'] ), array( 'status' => 403 ) );
-				}
-			}
-		}
-
-		// Inspect 'questions' array (for Surveys)
-		if ( ! empty( $schema['questions'] ) && is_array( $schema['questions'] ) ) {
-			foreach ( $schema['questions'] as $question ) {
-				if ( is_array( $question ) && ! empty( $question['type'] ) && in_array( $question['type'], $pro_types, true ) ) {
-					return new WP_Error( 'pro_required', sprintf( 'DominoForm Pro is required to use the "%s" question type.', $question['type'] ), array( 'status' => 403 ) );
-				}
-			}
-		}
-
-		// 3. Check Advanced Pro Settings & Controls
-		if ( ! empty( $schema['settings'] ) && is_array( $schema['settings'] ) ) {
-			$settings = $schema['settings'];
-			// Max submissions cap
-			if ( ! empty( $settings['maxSubmissions'] ) && intval( $settings['maxSubmissions'] ) > 0 ) {
-				return new WP_Error( 'pro_required', 'DominoForm Pro is required to set Submission Limits (Max Submissions).', array( 'status' => 403 ) );
-			}
-			// Poll scheduling or anonymous mode
-			if ( ! empty( $settings['isAnonymous'] ) || ! empty( $settings['schedulePoll'] ) || ! empty( $settings['startDate'] ) || ! empty( $settings['endDate'] ) ) {
-				return new WP_Error( 'pro_required', 'DominoForm Pro is required to enable Anonymous Voting or Poll Scheduling.', array( 'status' => 403 ) );
-			}
-			// Redirect URL after submission
-			if ( ! empty( $settings['redirectUrl'] ) ) {
-				return new WP_Error( 'pro_required', 'DominoForm Pro is required to use Redirect URL after submission.', array( 'status' => 403 ) );
-			}
-		}
-
-		// 4. Check Root Level Redirect URL (Surveys/Polls)
-		if ( ! empty( $schema['redirectUrl'] ) ) {
-			return new WP_Error( 'pro_required', 'DominoForm Pro is required to configure post-submission Redirect URLs.', array( 'status' => 403 ) );
-		}
-
-		// 5. Check Custom Branding (Banners & Logos)
-		if ( ! empty( $schema['bannerUrl'] ) || ! empty( $schema['logoUrl'] ) ) {
-			return new WP_Error( 'pro_required', 'DominoForm Pro is required to customize Header Banners and Brand Logos.', array( 'status' => 403 ) );
-		}
-
+	public static function validate_schema_permissions( $schema, $type = '' ) {
 		return true;
 	}
 }

@@ -3,7 +3,7 @@
  * Plugin Name:       DominoForm - Form Builder
  * Plugin URI:        https://dominopress.com/plugin/dominoform-form-builder/
  * Description:       A professional form builder for WordPress built with React and Chakra UI.
- * Version:           1.1.0
+ * Version:           1.3.0
  * Author:            DominoPress
  * Author URI:        https://dominopress.com
  * License:           GPL-2.0+
@@ -16,9 +16,10 @@ if ( ! defined( 'WPINC' ) ) {
 	die;
 }
 
-define( 'DOMINOFORM_VERSION', '1.1.0' );
+define( 'DOMINOFORM_VERSION', '1.3.0' );
 define( 'DOMINOFORM_PATH', plugin_dir_path( __FILE__ ) );
 define( 'DOMINOFORM_URL', plugin_dir_url( __FILE__ ) );
+define( 'DOMINOFORM_BASENAME', plugin_basename( __FILE__ ) );
 
 // Load Dependencies
 require_once DOMINOFORM_PATH . 'includes/class-dominoform-license.php';
@@ -29,16 +30,22 @@ require_once DOMINOFORM_PATH . 'includes/frontend/class-dominoform-frontend-cont
 require_once DOMINOFORM_PATH . 'includes/frontend/class-dominoform-frontend-survey.php';
 require_once DOMINOFORM_PATH . 'includes/frontend/class-dominoform-frontend-poll.php';
 require_once DOMINOFORM_PATH . 'includes/frontend/class-dominoform-frontend-quiz.php';
+require_once DOMINOFORM_PATH . 'includes/quiz/class-dominoform-quiz-scoring.php';
+require_once DOMINOFORM_PATH . 'includes/quiz/class-dominoform-question-bank.php';
+require_once DOMINOFORM_PATH . 'includes/quiz/class-dominoform-bulk-importer.php';
 require_once DOMINOFORM_PATH . 'includes/api/class-dominoform-rest-forms.php';
 require_once DOMINOFORM_PATH . 'includes/api/class-dominoform-rest-entries.php';
 require_once DOMINOFORM_PATH . 'includes/api/class-dominoform-rest-settings.php';
+require_once DOMINOFORM_PATH . 'includes/api/class-dominoform-rest-quiz.php';
 
 class DominoForm_Plugin {
 
 	public function __construct() {
+		$this->fix_rest_route_query();
 		register_activation_hook( __FILE__, array( 'DominoForm_DB', 'activate' ) );
 		
 		add_action( 'plugins_loaded', array( $this, 'load_textdomain' ) );
+		add_action( 'plugins_loaded', array( 'DominoForm_DB', 'init' ) );
 		add_action( 'rest_api_init', array( $this, 'register_rest_routes' ) );
 
 		// Initialize Modules
@@ -74,6 +81,33 @@ class DominoForm_Plugin {
 
 		$settings_api = new DominoForm_Rest_Settings();
 		$settings_api->init();
+
+		$quiz_api = new DominoForm_Rest_Quiz();
+		$quiz_api->init();
+	}
+
+	/**
+	 * Fix plain permalinks where query parameters are erroneously appended with ?
+	 * into rest_route (e.g. index.php?rest_route=/dominoform/v1/forms?type=survey).
+	 */
+	public function fix_rest_route_query() {
+		if ( isset( $_GET['rest_route'] ) && strpos( $_GET['rest_route'], '?' ) !== false ) {
+			list( $clean_route, $query_string ) = explode( '?', $_GET['rest_route'], 2 );
+			$_GET['rest_route']     = $clean_route;
+			$_REQUEST['rest_route'] = $clean_route;
+
+			if ( ! empty( $query_string ) ) {
+				parse_str( $query_string, $extra_params );
+				foreach ( $extra_params as $key => $val ) {
+					if ( ! isset( $_GET[ $key ] ) ) {
+						$_GET[ $key ] = $val;
+					}
+					if ( ! isset( $_REQUEST[ $key ] ) ) {
+						$_REQUEST[ $key ] = $val;
+					}
+				}
+			}
+		}
 	}
 }
 

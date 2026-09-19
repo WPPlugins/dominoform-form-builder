@@ -8,6 +8,35 @@ class DominoForm_Frontend_Survey {
 		add_action( 'init', array( $this, 'add_rewrite_rules' ) );
 		add_filter( 'query_vars', array( $this, 'register_query_vars' ) );
 		add_action( 'template_redirect', array( $this, 'survey_template_redirect' ) );
+		add_shortcode( 'dominoform_survey', array( $this, 'render_survey_shortcode' ) );
+	}
+
+	public function render_survey_shortcode( $atts ) {
+		$atts = shortcode_atts( array(
+			'id' => 0,
+		), $atts, 'dominoform_survey' );
+
+		$form_id = intval( $atts['id'] );
+		if ( ! $form_id ) return 'Invalid Survey ID';
+
+		$post = get_post( $form_id );
+		if ( ! $post || $post->post_type !== 'dominoform' ) {
+			return '<!-- DominoForm: Survey not found -->';
+		}
+
+		if ( $post->post_status === 'draft' ) {
+			if ( current_user_can( 'edit_post', $form_id ) ) {
+				return '<div style="padding: 16px 20px; border: 1px dashed #f59e0b; border-radius: 12px; background: #fef3c7; color: #92400e; font-size: 13px; text-align: center; margin: 16px 0;"><strong>🔒 Survey in Draft Mode:</strong> Shortcode embedding and public submissions are disabled until this survey is published. Please use the <strong>Preview</strong> feature inside the Survey Builder to test your survey.</div>';
+			}
+			return '<!-- DominoForm: Survey is unpublished (draft) -->';
+		}
+
+		$views = (int) get_post_meta( $form_id, '_dominoform_views_count', true );
+		update_post_meta( $form_id, '_dominoform_views_count', $views + 1 );
+
+		$this->enqueue_frontend_assets();
+
+		return '<div class="dominoform-frontend-root" data-form-id="' . esc_attr( $form_id ) . '"></div>';
 	}
 
 	public function add_rewrite_rules() {
@@ -40,9 +69,14 @@ class DominoForm_Frontend_Survey {
 		$form_slug = get_query_var( 'dominoform_slug' );
 
 		if ( ! empty( $form_slug ) ) {
-			$post = get_page_by_path( $form_slug, OBJECT, 'dominoform' );
-			if ( $post ) {
-				$form_id = $post->ID;
+			$posts = get_posts( array(
+				'name'           => sanitize_title( $form_slug ),
+				'post_type'      => 'dominoform',
+				'post_status'    => array( 'publish', 'draft' ),
+				'posts_per_page' => 1,
+			) );
+			if ( ! empty( $posts ) ) {
+				$form_id = $posts[0]->ID;
 			} else if ( is_numeric( $form_slug ) ) {
 				$p = get_post( intval( $form_slug ) );
 				if ( $p && $p->post_type === 'dominoform' ) {
@@ -51,11 +85,33 @@ class DominoForm_Frontend_Survey {
 			}
 		} else if ( empty( $form_id ) && isset( $_GET['dominoform_id'] ) ) {
 			$form_id = intval( $_GET['dominoform_id'] );
+		} else if ( empty( $form_id ) && isset( $_GET['id'] ) ) {
+			$form_id = intval( $_GET['id'] );
 		}
 
 		if ( $form_id ) {
 			$this->render_standalone_survey( $form_id );
 			exit;
+		}
+	}
+
+	private function enqueue_frontend_assets() {
+		$script_path = DOMINOFORM_PATH . 'assets/frontend.js';
+		$script_url  = DOMINOFORM_URL . 'assets/frontend.js';
+
+		if ( file_exists( $script_path ) ) {
+			wp_enqueue_script( 'dominoform-frontend', $script_url, array( 'wp-element' ), filemtime( $script_path ), true );
+			wp_localize_script( 'dominoform-frontend', 'dominoFormFrontendData', array(
+				'apiUrl'   => rest_url( 'dominoform/v1/' ),
+				'nonce'    => wp_create_nonce( 'wp_rest' ),
+				'rootUrl'  => home_url(),
+				'loginUrl' => wp_login_url(),
+				'user'     => is_user_logged_in() ? array(
+					'id'    => get_current_user_id(),
+					'name'  => wp_get_current_user()->display_name,
+					'email' => wp_get_current_user()->user_email,
+				) : null,
+			) );
 		}
 	}
 
@@ -68,16 +124,57 @@ class DominoForm_Frontend_Survey {
 			wp_die( 'Survey not found' );
 		}
 
-		$script_path = DOMINOFORM_PATH . 'assets/frontend.js';
-		$script_url  = DOMINOFORM_URL . 'assets/frontend.js';
-
-		if ( file_exists( $script_path ) ) {
-			wp_enqueue_script( 'dominoform-frontend', $script_url, array( 'wp-element' ), filemtime( $script_path ), true );
-			wp_localize_script( 'dominoform-frontend', 'dominoFormFrontendData', array(
-				'apiUrl'  => rest_url( 'dominoform/v1/' ),
-				'nonce'   => wp_create_nonce( 'wp_rest' ),
-			) );
+		if ( $post->post_status === 'draft' ) {
+			$builder_url = admin_url( 'admin.php?page=dominoform_survey#/builder/' . $form_id );
+			$is_editor   = current_user_can( 'edit_post', $form_id );
+			?>
+			<!DOCTYPE html>
+			<html <?php language_attributes(); ?>>
+			<head>
+				<meta charset="<?php bloginfo( 'charset' ); ?>">
+				<meta name="viewport" content="width=device-width, initial-scale=1">
+				<title>Survey in Draft Mode - <?php bloginfo( 'name' ); ?></title>
+				<style>
+					body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f8fafc; display: flex; align-items: center; justify-content: center; min-height: 100vh; padding: 20px; box-sizing: border-box; }
+					.card { max-width: 520px; width: 100%; background: #ffffff; border-radius: 20px; padding: 44px 32px; text-align: center; box-shadow: 0 20px 25px -5px rgba(0,0,0,0.05), 0 10px 10px -5px rgba(0,0,0,0.04); border: 1px solid #e2e8f0; }
+					.icon { width: 64px; height: 64px; background: #fef3c7; color: #d97706; border-radius: 50%; display: flex; align-items: center; justify-content: center; margin: 0 auto 20px auto; font-size: 28px; }
+					h2 { font-size: 22px; font-weight: 800; color: #1e293b; margin: 0 0 10px 0; letter-spacing: -0.02em; }
+					p { font-size: 14px; color: #64748b; line-height: 1.6; margin: 0 0 24px 0; }
+					.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; background: #6366f1; color: #ffffff; padding: 12px 24px; border-radius: 12px; font-size: 14px; font-weight: 700; text-decoration: none; transition: background 0.2s; }
+					.btn:hover { background: #4f46e5; }
+					.badge { display: inline-block; background: #fef3c7; color: #b45309; padding: 4px 10px; border-radius: 9999px; font-size: 11px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; margin-bottom: 12px; }
+				</style>
+			</head>
+			<body>
+				<div class="card">
+					<div class="icon">🔒</div>
+					<span class="badge">Draft Status (Unpublished)</span>
+					<h2><?php echo esc_html( $post->post_title ); ?></h2>
+					<p>
+						<?php if ( $is_editor ) : ?>
+							Direct links and shortcodes are inactive while this survey is in draft status. Please use the <strong>Preview</strong> button inside the Survey Builder to test and review your survey questions.
+						<?php else : ?>
+							This survey is currently in draft mode and is not available for public responses. Please check back later once published.
+						<?php endif; ?>
+					</p>
+					<?php if ( $is_editor ) : ?>
+						<a href="<?php echo esc_url( $builder_url ); ?>" class="btn">
+							Open in Survey Builder
+						</a>
+					<?php endif; ?>
+				</div>
+			</body>
+			</html>
+			<?php
+			exit;
 		}
+
+		if ( $post->post_status === 'publish' && ! current_user_can( 'edit_post', $form_id ) ) {
+			$views = (int) get_post_meta( $form_id, '_dominoform_views_count', true );
+			update_post_meta( $form_id, '_dominoform_views_count', $views + 1 );
+		}
+
+		$this->enqueue_frontend_assets();
 
 		$title = esc_html( $post->post_title );
 		
@@ -98,6 +195,11 @@ class DominoForm_Frontend_Survey {
 		</head>
 		<body class="dominoform-standalone-survey">
 			<div class="dominoform-survey-page">
+				<?php if ( $post->post_status === 'draft' ) : ?>
+					<div style="background: #fef3c7; border: 1px solid #f59e0b; color: #92400e; padding: 12px 20px; border-radius: 12px; margin-bottom: 24px; font-size: 13px; font-weight: 600; text-align: center; box-shadow: 0 1px 3px rgba(0,0,0,0.05);">
+						⚠️ <strong>Preview Mode:</strong> This survey is currently in <strong>DRAFT</strong> status (unpublished). Only site editors can view it.
+					</div>
+				<?php endif; ?>
 				<div class="dominoform-frontend-root" data-form-id="<?php echo esc_attr( $form_id ); ?>"></div>
 			</div>
 			<?php wp_footer(); ?>

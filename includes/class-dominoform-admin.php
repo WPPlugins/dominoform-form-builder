@@ -6,10 +6,81 @@ if ( ! defined( 'ABSPATH' ) ) {
 class DominoForm_Admin {
 	public function init() {
 		add_action( 'admin_menu', array( $this, 'register_menu' ) );
+		add_action( 'admin_menu', array( $this, 'hide_freemius_submenus' ), 9999 );
+		add_action( 'admin_head', array( $this, 'hide_freemius_menu_css' ) );
 		add_action( 'admin_enqueue_scripts', array( $this, 'enqueue_admin_scripts' ) );
 		add_action( 'admin_notices', array( $this, 'display_admin_notices' ) );
 		add_action( 'wp_dashboard_setup', array( $this, 'add_dashboard_widget' ) );
 		add_action( 'admin_init', array( $this, 'handle_mark_read' ) );
+
+		$basename = defined( 'DOMINOFORM_BASENAME' ) ? DOMINOFORM_BASENAME : plugin_basename( dirname( __DIR__ ) . '/dominoform-form-builder.php' );
+		add_filter( 'plugin_action_links_' . $basename, array( $this, 'add_plugin_action_links' ) );
+		add_filter( 'network_admin_plugin_action_links_' . $basename, array( $this, 'add_plugin_action_links' ) );
+	}
+
+	/**
+	 * Add custom action links on plugins.php (Settings & Upgrade to Pro button for free users).
+	 *
+	 * @param array $links Current plugin action links.
+	 * @return array
+	 */
+	public function add_plugin_action_links( $links ) {
+		$custom = array(
+			'settings' => sprintf(
+				'<a href="%s">%s</a>',
+				esc_url( admin_url( 'admin.php?page=dominoform' ) ),
+				esc_html__( 'Settings', 'dominoform-form-builder' )
+			),
+		);
+
+		$links = array_merge( $custom, (array) $links );
+
+		if ( class_exists( 'DominoForm_License' ) && ! DominoForm_License::is_pro() ) {
+			$upgrade_btn = sprintf(
+				'<a href="%1$s" target="_blank" rel="noopener noreferrer" class="dominoform-upgrade-pro-btn" style="%2$s" onmouseover="%3$s" onmouseout="%4$s">%5$s</a>',
+				esc_url( 'https://dominopress.com/plugin/dominoform-form-builder/' ),
+				'background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%); color: #ffffff !important; font-weight: 700; padding: 2px 8px; border-radius: 4px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; vertical-align: middle; box-shadow: 0 1px 2px rgba(234, 88, 12, 0.25); line-height: 1.4;',
+				'this.style.background=\'linear-gradient(135deg, #d97706 0%, #c2410c 100%)\'; this.style.boxShadow=\'0 2px 4px rgba(234, 88, 12, 0.35)\';',
+				'this.style.background=\'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)\'; this.style.boxShadow=\'0 1px 2px rgba(234, 88, 12, 0.25)\';',
+				'<span style="font-size: 11px; line-height: 1;">⚡</span> ' . esc_html__( 'Upgrade to Pro', 'dominoform-form-builder' )
+			);
+
+			if ( isset( $links['deactivate'] ) ) {
+				$pos = array_search( 'deactivate', array_keys( $links ), true );
+				if ( false !== $pos ) {
+					$before = array_slice( $links, 0, $pos + 1, true );
+					$after  = array_slice( $links, $pos + 1, null, true );
+					$links  = $before + array( 'upgrade_to_pro' => $upgrade_btn ) + $after;
+				} else {
+					$links['upgrade_to_pro'] = $upgrade_btn;
+				}
+			} else {
+				$links['upgrade_to_pro'] = $upgrade_btn;
+			}
+		}
+
+		return $links;
+	}
+
+	public function hide_freemius_submenus() {
+		remove_submenu_page( 'dominoform', 'dominoform-account' );
+		remove_submenu_page( 'dominoform', 'dominoform-pricing' );
+		remove_submenu_page( 'dominoform', 'dominoform-affiliation' );
+		remove_submenu_page( 'dominoform', 'dominoform-contact' );
+	}
+
+	public function hide_freemius_menu_css() {
+		echo '<style>
+			#adminmenu a[href*="page=dominoform-account"],
+			#adminmenu a[href*="page=dominoform-pricing"],
+			#adminmenu a[href*="page=dominoform-affiliation"] {
+				display: none !important;
+			}
+			.dominoform-upgrade-pro-btn:hover {
+				background: linear-gradient(135deg, #d97706 0%, #c2410c 100%) !important;
+				color: #ffffff !important;
+			}
+		</style>';
 	}
 
 	public function register_menu() {
@@ -29,9 +100,14 @@ class DominoForm_Admin {
 		add_submenu_page( 'dominoform', __( 'Contact Forms', 'dominoform-form-builder' ), __( 'Contact Forms', 'dominoform-form-builder' ), 'manage_options', 'dominoform_contact', array( $this, 'render_admin_page' ) );
 		add_submenu_page( 'dominoform', __( 'Surveys', 'dominoform-form-builder' ), __( 'Surveys', 'dominoform-form-builder' ), 'manage_options', 'dominoform_survey', array( $this, 'render_admin_page' ) );
 		add_submenu_page( 'dominoform', __( 'Polls', 'dominoform-form-builder' ), __( 'Polls', 'dominoform-form-builder' ), 'manage_options', 'dominoform_poll', array( $this, 'render_admin_page' ) );
-		add_submenu_page( 'dominoform', __( 'Quizzes', 'dominoform-form-builder' ), __( 'Quizzes', 'dominoform-form-builder' ), 'manage_options', 'dominoform_quiz', array( $this, 'render_admin_page' ) );
+		add_submenu_page( 'dominoform', __( 'Quiz / Exam', 'dominoform-form-builder' ), __( 'Quiz / Exam', 'dominoform-form-builder' ), 'manage_options', 'dominoform_quiz', array( $this, 'render_admin_page' ) );
 		add_submenu_page( 'dominoform', __( 'Submissions', 'dominoform-form-builder' ), __( 'Submissions', 'dominoform-form-builder' ) . $badge, 'manage_options', 'dominoform_submissions', array( $this, 'render_admin_page' ) );
 		add_submenu_page( 'dominoform', __( 'Settings', 'dominoform-form-builder' ), __( 'Settings', 'dominoform-form-builder' ), 'manage_options', 'dominoform_settings', array( $this, 'render_admin_page' ) );
+
+		// Hidden submenu aliases with hyphens so URLs with hyphens never error
+		add_submenu_page( null, '', '', 'manage_options', 'dominoform-quiz', array( $this, 'render_admin_page' ) );
+		add_submenu_page( null, '', '', 'manage_options', 'dominoform-survey', array( $this, 'render_admin_page' ) );
+		add_submenu_page( null, '', '', 'manage_options', 'dominoform-poll', array( $this, 'render_admin_page' ) );
 	}
 
 	public function handle_mark_read() {
@@ -141,6 +217,18 @@ class DominoForm_Admin {
 					min-height: 100vh;
 				}
 				#dominoform-admin-root { min-height: 100vh; }
+				#dominoform-admin-root select,
+				.chakra-portal select,
+				select.chakra-select,
+				.chakra-select,
+				.chakra-select__wrapper select {
+					max-width: 100% !important;
+					width: 100% !important;
+					background-image: none !important;
+					-webkit-appearance: none !important;
+					-moz-appearance: none !important;
+					appearance: none !important;
+				}
 			</style>';
 		}
 	}
