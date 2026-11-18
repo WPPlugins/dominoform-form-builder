@@ -4,11 +4,11 @@ Tags: form builder, survey, quiz, poll, contact form
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.3.0
+Stable tag: 1.3.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
-A comprehensive all-in-one Form, Survey, Poll, and Quiz/Exam builder for WordPress. Create AI-powered surveys, timed exams with candidate demographics, access code protection, interactive polls, and high-converting contact forms with zero coding.
+All-in-one form builder for WordPress: contact forms, surveys, live polls and timed quizzes/exams with grading, analytics and CSV export.
 
 == Description ==
 
@@ -309,6 +309,28 @@ All form structures, questions, demographic settings, and respondent submissions
 ---
 
 == Changelog ==
+
+= 1.3.2 =
+* **New:** Redesigned admin screens for Contact Forms, Surveys, Quizzes, Polls and the Dashboard: compact headers, at-a-glance stats, pill tabs and a unified search and status filter.
+* **New:** Contact Forms page now has card and list views, sorting, status filters, and a quick-actions menu for each form.
+* **Fix:** Quiz question counts no longer wrap onto two lines in the quizzes table.
+* **Tweak:** Removed the duplicate "Create Poll" button from the polls list.
+
+= 1.3.1 =
+* **Security:** Quiz answer keys, explanations and access codes are no longer sent to visitors' browsers.
+* **Security:** Notification recipients, webhook URLs and the quiz leaderboard are no longer publicly readable; public poll results are limited to published polls.
+* **Security:** Draft, pending, private and trashed forms no longer render or accept submissions.
+* **Security:** CSV exports neutralise spreadsheet formula injection.
+* **Fix:** Forms containing quotes or line breaks could save corrupted and load empty.
+* **Fix:** File uploads were never saved; they now work for single and multiple file fields.
+* **Fix:** Failed validation no longer counts against "one submission" limits or poll vote restrictions.
+* **Fix:** Logged-in visitors are now recognised on contact forms and surveys.
+* **Fix:** Address and matrix answers could be stored as "[object Object]".
+* **Fix:** Submissions, survey responses and poll votes were capped at 200-500 rows; all are now loaded and exported.
+* **Fix:** CSV exports were cut off at the first "#" and garbled non-English text.
+* **Fix:** Dashboard and analytics dates now use the site timezone; quiz analytics use the newest attempts.
+* **Fix:** Quiz double submissions, late submissions after the timer, and manual grading sync with the Submissions list.
+* **Change:** Respondent auto-reply emails are now off unless enabled in the form's settings.
 
 = 1.3.0 =
 * **New:** Pre-Exam Candidate Demographics Collection for Quizzes and Examinations (Full Name, Email, Phone, Student ID/Roll No, Grade, Section, School/University, Department, and custom fields).

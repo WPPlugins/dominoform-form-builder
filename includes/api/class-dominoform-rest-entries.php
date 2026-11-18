@@ -117,6 +117,15 @@ class DominoForm_Rest_Entries {
 			return new WP_Error( 'invalid_data', 'Missing form ID', array( 'status' => 400 ) );
 		}
 
+		// Only accept submissions for existing, published DominoForm posts (editors may test drafts).
+		$form_post = get_post( $form_id );
+		if ( ! $form_post || $form_post->post_type !== 'dominoform' ) {
+			return new WP_Error( 'not_found', 'Form not found', array( 'status' => 404 ) );
+		}
+		if ( $form_post->post_status !== 'publish' && ! current_user_can( 'edit_post', $form_id ) ) {
+			return new WP_Error( 'unpublished', 'This form is not currently accepting submissions.', array( 'status' => 403 ) );
+		}
+
 		$schema_json = get_post_meta( $form_id, '_dominoform_schema', true );
 		if ( is_string( $schema_json ) ) {
 			$schema = json_decode( $schema_json, true );
@@ -161,18 +170,24 @@ class DominoForm_Rest_Entries {
 		elseif ( $rate_limit_cooldown === 'forever' ) $cooldown_seconds = 10 * YEAR_IN_SECONDS;
 		elseif ( $rate_limit_cooldown === 'none' ) $cooldown_seconds = 0;
 
+		// Only CHECK the limit here; the counter is incremented after a successful insert so that
+		// validation errors (e.g. a missing required field) don't count as a submission. Previously,
+		// with the 'forever' cooldown a single failed attempt locked the visitor out permanently.
+		$rl_transient_key = 'domino_rl_' . md5( $form_id . '_' . $ip_address );
+		$rl_requests      = 0;
 		if ( $cooldown_seconds > 0 ) {
-			$transient_key = 'domino_rl_' . md5( $form_id . '_' . $ip_address );
-			$existing_req = get_transient( $transient_key );
+			$existing_req = get_transient( $rl_transient_key );
 			if ( $rate_limit_cooldown === 'forever' && $existing_req ) {
 				return new WP_Error( 'rate_limited', !empty($form_settings['rateLimitMessage']) ? $form_settings['rateLimitMessage'] : 'You have already submitted this form.', array( 'status' => 429 ) );
 			}
-			$requests = (int) $existing_req;
-			if ( $requests >= 10 ) {
+			$rl_requests = (int) $existing_req;
+			if ( $rl_requests >= 10 ) {
 				return new WP_Error( 'rate_limited', !empty($form_settings['rateLimitMessage']) ? $form_settings['rateLimitMessage'] : 'Too many requests. Please try again later.', array( 'status' => 429 ) );
 			}
-			set_transient( $transient_key, $requests + 1, $cooldown_seconds );
 		}
+
+		// Side effects (vote markers/cookies) that must only be recorded once the entry is saved.
+		$post_insert_markers = array();
 
 		// 2. Double Submission Protection (10 second fingerprint lock)
 		$fingerprint = md5( $form_id . '_' . $ip_address . '_' . wp_json_encode( $data ) );
@@ -288,15 +303,13 @@ class DominoForm_Rest_Entries {
 				if ( $db_ip_check > 0 ) {
 					return new WP_Error( 'already_voted', 'You have already voted in this poll.', array( 'status' => 403 ) );
 				}
-				set_transient( $ip_key, 1, 30 * DAY_IN_SECONDS );
+				$post_insert_markers['ip_transient'] = $ip_key;
 			} elseif ( $restriction === 'cookie' ) {
 				$cookie_name = 'domino_voted_' . $form_id;
-				if ( ! empty( $_COOKIE[ $cookie_name ] ) ) {
+				if ( ! empty( $_COOKIE[ $cookie_name ] ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- presence check only
 					return new WP_Error( 'already_voted', 'You have already voted in this poll.', array( 'status' => 403 ) );
 				}
-				if ( ! headers_sent() ) {
-					setcookie( $cookie_name, '1', time() + ( 365 * DAY_IN_SECONDS ), COOKIEPATH, COOKIE_DOMAIN, is_ssl(), true );
-				}
+				$post_insert_markers['cookie'] = $cookie_name;
 			} elseif ( $restriction === 'email' ) {
 				$voter_email = ! empty( $data['_voter_email'] ) ? sanitize_email( $data['_voter_email'] ) : '';
 				if ( empty( $voter_email ) || ! is_email( $voter_email ) ) {
@@ -369,29 +382,22 @@ class DominoForm_Rest_Entries {
 			// Blacklisted executable extensions
 			$blocked_extensions = array( 'php', 'phtml', 'php3', 'php4', 'php5', 'php7', 'phar', 'exe', 'sh', 'bat', 'cmd', 'cgi', 'pl', 'py', 'js', 'com', 'dll', 'vbs', 'msi', 'bin', 'bash' );
 
-			foreach ( $files['data'] as $field_id => $file_item ) {
-				if ( empty( $file_item['name'] ) ) continue;
+			// PHP stores nested multipart file inputs (data[field] / data[field][]) transposed:
+			// $_FILES['data']['name'][field_id] rather than $_FILES['data'][field_id]['name'].
+			// Re-group them per field before processing.
+			$files_by_field = $this->normalize_uploaded_files( $files['data'] );
 
+			// Only these field types may receive uploads; files posted under any other key are ignored.
+			$file_field_types = array( 'file', 'file_upload', 'upload' );
+
+			foreach ( $files_by_field as $field_id => $file_batches ) {
 				$field_def = isset( $fields_map[ $field_id ] ) ? $fields_map[ $field_id ] : array();
+				if ( empty( $field_def ) || ! isset( $field_def['type'] ) || ! in_array( $field_def['type'], $file_field_types, true ) ) {
+					continue;
+				}
+
 				$max_size_mb = ! empty( $field_def['maxFileSize'] ) ? floatval( $field_def['maxFileSize'] ) : 10;
 				$max_bytes   = $max_size_mb * 1024 * 1024;
-
-				// Handle multiple file upload arrays or single file array
-				$file_batches = array();
-				if ( is_array( $file_item['name'] ) ) {
-					$total_sub_files = count( $file_item['name'] );
-					for ( $i = 0; $i < $total_sub_files; $i++ ) {
-						$file_batches[] = array(
-							'name'     => $file_item['name'][$i],
-							'type'     => $file_item['type'][$i],
-							'tmp_name' => $file_item['tmp_name'][$i],
-							'error'    => $file_item['error'][$i],
-							'size'     => $file_item['size'][$i],
-						);
-					}
-				} else {
-					$file_batches[] = $file_item;
-				}
 
 				$uploaded_urls = array();
 				foreach ( $file_batches as $file_to_upload ) {
@@ -441,6 +447,13 @@ class DominoForm_Rest_Entries {
 			$fid = isset( $field['id'] ) ? $field['id'] : '';
 			if ( empty( $fid ) ) continue;
 
+			if ( ! isset( $field['type'] ) ) {
+				$field['type'] = 'text';
+			}
+			if ( ! isset( $field['label'] ) ) {
+				$field['label'] = '';
+			}
+
 			// Skip layout fields entirely (heading, description, divider, html, section, page_break)
 			if ( in_array( $field['type'], array( 'heading', 'description', 'divider', 'html', 'section', 'page_break' ), true ) ) {
 				continue;
@@ -477,7 +490,7 @@ class DominoForm_Rest_Entries {
 
 			// If value is provided, validate field type constraints
 			if ( ! $is_empty ) {
-				$val_str = is_array( $val ) ? implode( ', ', $val ) : (string) $val;
+				$val_str = $this->stringify_value( $val );
 
 				// Email validation
 				if ( $field['type'] === 'email' ) {
@@ -526,8 +539,12 @@ class DominoForm_Rest_Entries {
 						return new WP_Error( 'validation_failed', sprintf( '%s cannot exceed %d characters.', esc_html( $field['label'] ), intval( $field['maxLength'] ) ), array( 'status' => 400 ) );
 					}
 					if ( ! empty( $field['pattern'] ) ) {
-						$pattern = '/' . trim( $field['pattern'], '/' ) . '/';
-						if ( ! @preg_match( $pattern, $val_str ) ) {
+						// Mirror the client's `new RegExp(pattern)`: use a delimiter that can't clash
+						// with '/' inside the pattern, and skip (rather than reject) patterns PCRE
+						// can't compile so a bad pattern never makes the form impossible to submit.
+						$pattern = '~' . str_replace( '~', '\~', (string) $field['pattern'] ) . '~u';
+						$match   = @preg_match( $pattern, $val_str );
+						if ( $match === 0 ) {
 							return new WP_Error( 'validation_failed', sprintf( '%s does not match the required format.', esc_html( $field['label'] ) ), array( 'status' => 400 ) );
 						}
 					}
@@ -553,7 +570,7 @@ class DominoForm_Rest_Entries {
 		$score = 0;
 		if ( isset( $schema['type'] ) && $schema['type'] === 'quiz' && isset( $schema['fields'] ) ) {
 			foreach ( $schema['fields'] as $field ) {
-				if ( isset( $field['correctAnswer'] ) && isset( $data[ $field['id'] ] ) ) {
+				if ( isset( $field['id'], $field['correctAnswer'] ) && isset( $data[ $field['id'] ] ) ) {
 					if ( $data[ $field['id'] ] == $field['correctAnswer'] ) {
 						$score += isset( $field['points'] ) ? intval( $field['points'] ) : 1;
 					}
@@ -593,6 +610,18 @@ class DominoForm_Rest_Entries {
 
 		$entry_id = $wpdb->insert_id;
 
+		// 9.1 Record rate-limit usage and duplicate-vote markers now that the entry is stored.
+		if ( $cooldown_seconds > 0 ) {
+			set_transient( $rl_transient_key, $rl_requests + 1, $cooldown_seconds );
+		}
+		if ( ! empty( $post_insert_markers['ip_transient'] ) ) {
+			set_transient( $post_insert_markers['ip_transient'], 1, 30 * DAY_IN_SECONDS );
+		}
+		if ( ! empty( $post_insert_markers['cookie'] ) && ! headers_sent() ) {
+			// Not HttpOnly: PollEngine reads this marker via document.cookie to show "already voted".
+			setcookie( $post_insert_markers['cookie'], '1', time() + ( 365 * DAY_IN_SECONDS ), COOKIEPATH, COOKIE_DOMAIN, is_ssl(), false );
+		}
+
 		// 10. Notifications metadata tracking
 		$unread_count = (int) get_option( 'dominoform_unread_submissions_count', 0 );
 		update_option( 'dominoform_unread_submissions_count', $unread_count + 1 );
@@ -608,7 +637,7 @@ class DominoForm_Rest_Entries {
 
 		// 11. Dispatch Emails for Contact Forms & Surveys
 		if ( empty( $schema['type'] ) || in_array( $schema['type'], array( 'contact', 'survey' ), true ) ) {
-			$this->dispatch_contact_emails( $form_id, $entry_id, $schema, $data );
+			$this->dispatch_contact_emails( $form_id, $entry_id, $schema, $data, $stored_ip, $stored_ua );
 		}
 
 		$response_payload = array(
@@ -629,6 +658,82 @@ class DominoForm_Rest_Entries {
 		}
 
 		return rest_ensure_response( $response_payload );
+	}
+
+	/**
+	 * Re-groups a transposed nested $_FILES entry into per-field lists of single-file arrays.
+	 *
+	 * Input  (PHP layout):  [ 'name' => [ fid => 'a.png' | [ 'a.png', 'b.png' ] ], 'type' => [...], ... ]
+	 * Output:               [ fid => [ [ 'name' => 'a.png', 'type' => ..., 'tmp_name' => ..., 'error' => ..., 'size' => ... ], ... ] ]
+	 *
+	 * @param array $file_group The $_FILES['data'] entry.
+	 * @return array
+	 */
+	private function normalize_uploaded_files( $file_group ) {
+		$normalized = array();
+		if ( ! is_array( $file_group ) || ! isset( $file_group['name'] ) || ! is_array( $file_group['name'] ) ) {
+			return $normalized;
+		}
+
+		$keys = array( 'name', 'type', 'tmp_name', 'error', 'size' );
+		foreach ( $file_group['name'] as $field_id => $names ) {
+			$field_id = (string) $field_id;
+			$is_multi = is_array( $names );
+			$indexes  = $is_multi ? array_keys( $names ) : array( null );
+
+			foreach ( $indexes as $i ) {
+				$single = array();
+				foreach ( $keys as $k ) {
+					$bucket = isset( $file_group[ $k ][ $field_id ] ) ? $file_group[ $k ][ $field_id ] : null;
+					$single[ $k ] = $is_multi ? ( isset( $bucket[ $i ] ) ? $bucket[ $i ] : null ) : $bucket;
+				}
+				if ( empty( $single['name'] ) ) {
+					continue;
+				}
+				$normalized[ $field_id ][] = $single;
+			}
+		}
+		return $normalized;
+	}
+
+	/**
+	 * Converts any submitted value (including nested arrays such as address or matrix answers)
+	 * into a readable string without triggering "Array to string conversion" warnings.
+	 *
+	 * @param mixed $value Submitted value.
+	 * @return string
+	 */
+	private function stringify_value( $value ) {
+		if ( is_array( $value ) ) {
+			$parts = array();
+			foreach ( $value as $k => $v ) {
+				$str = $this->stringify_value( $v );
+				if ( $str === '' ) {
+					continue;
+				}
+				$parts[] = is_string( $k ) ? $k . ': ' . $str : $str;
+			}
+			return implode( ', ', $parts );
+		}
+		if ( is_bool( $value ) ) {
+			return $value ? 'Yes' : 'No';
+		}
+		return (string) $value;
+	}
+
+	/**
+	 * Neutralises spreadsheet formula injection in CSV cells (values starting with = + - @ or control chars),
+	 * since submitted values come from anonymous visitors and the CSV is opened in Excel/Sheets by admins.
+	 *
+	 * @param mixed $value Cell value.
+	 * @return string
+	 */
+	private function csv_safe( $value ) {
+		$value = $this->stringify_value( $value );
+		if ( $value !== '' && in_array( $value[0], array( '=', '+', '-', '@', "\t", "\r" ), true ) && ! is_numeric( $value ) ) {
+			$value = "'" . $value;
+		}
+		return $value;
 	}
 
 	/**
@@ -745,7 +850,7 @@ class DominoForm_Rest_Entries {
 	/**
 	 * Dispatches Admin notification email and Respondent auto-reply.
 	 */
-	private function dispatch_contact_emails( $form_id, $entry_id, $schema, $data ) {
+	private function dispatch_contact_emails( $form_id, $entry_id, $schema, $data, $ip_address = '', $user_agent = '' ) {
 		$settings   = isset( $schema['settings'] ) && is_array( $schema['settings'] ) ? $schema['settings'] : array();
 		$post       = get_post( $form_id );
 		$form_type  = isset( $schema['type'] ) && ! empty( $schema['type'] ) ? strtolower( $schema['type'] ) : 'contact';
@@ -828,7 +933,7 @@ class DominoForm_Rest_Entries {
 				}
 			}
 
-			$formatted = is_array( $value ) ? implode( ', ', $value ) : (string) $value;
+			$formatted = $this->stringify_value( $value );
 			if ( filter_var( $formatted, FILTER_VALIDATE_URL ) ) {
 				$formatted = "<a href='" . esc_url( $formatted ) . "' target='_blank' style='color: #4f46e5; font-weight: bold;'>View Attached File / Link &rarr;</a>";
 			} else {
@@ -866,7 +971,7 @@ class DominoForm_Rest_Entries {
 
 			// Replace any individual field tags like {f_name} or {field_123}
 			foreach ( $data as $k => $v ) {
-				$val_clean = is_array( $v ) ? implode( ', ', $v ) : (string) $v;
+				$val_clean = $this->stringify_value( $v );
 				$output = str_replace( '{' . $k . '}', esc_html( $val_clean ), $output );
 			}
 
@@ -934,7 +1039,10 @@ class DominoForm_Rest_Entries {
 		}
 
 		// 5. Send Respondent Auto-Reply / Confirmation Email
-		$auto_reply_setting = isset( $settings['enableAutoReply'] ) ? filter_var( $settings['enableAutoReply'], FILTER_VALIDATE_BOOLEAN ) : true;
+		// Opt-in only. The builder shows auto-reply as OFF when unset, and surveys have no auto-reply
+		// control at all, so defaulting to ON sent emails admins believed were disabled. It also let
+		// anyone make the site email arbitrary addresses typed into a public form.
+		$auto_reply_setting = isset( $settings['enableAutoReply'] ) ? filter_var( $settings['enableAutoReply'], FILTER_VALIDATE_BOOLEAN ) : false;
 		if ( $auto_reply_setting && ! empty( $respondent_email ) ) {
 			$default_ar_subject = ( $form_type === 'survey' )
 				? 'Thank you for completing our survey: ' . $form_title
@@ -988,7 +1096,7 @@ class DominoForm_Rest_Entries {
 				'form_type'  => $form_type,
 				'entry_id'   => $entry_id,
 				'created_at' => current_time( 'mysql' ),
-				'fields'     => $clean_entry_data,
+				'fields'     => $data, // Previously referenced an undefined $clean_entry_data (always null).
 				'ip_address' => $ip_address,
 				'user_agent' => $user_agent,
 			);
@@ -1042,9 +1150,9 @@ class DominoForm_Rest_Entries {
 
 		$where_sql = implode( ' AND ', $where_clauses );
 		if ( ! empty( $params ) ) {
-			$sql = $wpdb->prepare( "SELECT * FROM $table_name WHERE $where_sql ORDER BY created_at DESC LIMIT %d OFFSET %d", array_merge( $params, array( $limit, $offset ) ) );
+			$sql = $wpdb->prepare( "SELECT * FROM $table_name WHERE $where_sql ORDER BY created_at DESC, id DESC LIMIT %d OFFSET %d", array_merge( $params, array( $limit, $offset ) ) );
 		} else {
-			$sql = $wpdb->prepare( "SELECT * FROM $table_name WHERE $where_sql ORDER BY created_at DESC LIMIT %d OFFSET %d", $limit, $offset );
+			$sql = $wpdb->prepare( "SELECT * FROM $table_name WHERE $where_sql ORDER BY created_at DESC, id DESC LIMIT %d OFFSET %d", $limit, $offset );
 		}
 
 		$results = $wpdb->get_results( $sql, ARRAY_A );
@@ -1147,13 +1255,18 @@ class DominoForm_Rest_Entries {
 		$where = $form_id ? $wpdb->prepare( " WHERE form_id = %d", $form_id ) : "";
 		$results = $wpdb->get_results( "SELECT * FROM $table_name $where ORDER BY created_at DESC", ARRAY_A );
 
-		// Load form schema to get human-readable field labels
-		// Load form schema to get human-readable field labels and options
+		// Load form schemas to get human-readable field labels and option texts. For an
+		// all-forms export, gather labels from every form present in the results (previously
+		// only a single-form export got labels; the rest showed raw internal field IDs).
 		$fields_map  = array();
 		$options_map = array();
-		if ( $form_id ) {
-			$meta = get_post_meta( $form_id, '_dominoform_schema', true );
+		$schema_form_ids = $form_id ? array( $form_id ) : array_unique( array_map( 'intval', wp_list_pluck( $results, 'form_id' ) ) );
+		foreach ( $schema_form_ids as $schema_form_id ) {
+			$meta = get_post_meta( $schema_form_id, '_dominoform_schema', true );
 			$schema = is_string( $meta ) ? json_decode( $meta, true ) : $meta;
+			if ( ! is_array( $schema ) ) {
+				continue;
+			}
 			$items_list = ! empty( $schema['questions'] ) ? $schema['questions'] : ( ! empty( $schema['fields'] ) ? $schema['fields'] : array() );
 			if ( is_array( $items_list ) ) {
 				foreach ( $items_list as $f ) {
@@ -1251,26 +1364,27 @@ class DominoForm_Rest_Entries {
 						if ( is_array( $qans ) ) {
 							$resolved = array();
 							foreach ( $qans as $single_ans ) {
-								$resolved[] = isset( $options_map[ $qid ][ $single_ans ] ) ? $options_map[ $qid ][ $single_ans ] : $single_ans;
+								$resolved[] = is_scalar( $single_ans ) && isset( $options_map[ $qid ][ $single_ans ] ) ? $options_map[ $qid ][ $single_ans ] : $single_ans;
 							}
-							$ans_str = implode( ', ', $resolved );
+							$ans_str = $this->stringify_value( $resolved );
 						} else {
-							$ans_str = isset( $options_map[ $qid ][ $qans ] ) ? $options_map[ $qid ][ $qans ] : $qans;
+							$ans_str = is_scalar( $qans ) && isset( $options_map[ $qid ][ $qans ] ) ? $options_map[ $qid ][ $qans ] : $qans;
 						}
-						$ans_parts[] = $q_title . ': ' . $ans_str;
+						$ans_parts[] = $q_title . ": " . $this->stringify_value( $ans_str );
 					}
 					$line[] = implode( ' | ', $ans_parts );
 				} elseif ( is_array( $val ) ) {
 					$resolved = array();
 					foreach ( $val as $v ) {
-						$resolved[] = isset( $options_map[ $k ][ $v ] ) ? $options_map[ $k ][ $v ] : $v;
+						$resolved[] = is_scalar( $v ) && isset( $options_map[ $k ][ $v ] ) ? $options_map[ $k ][ $v ] : $this->stringify_value( $v );
 					}
 					$line[] = implode( '; ', $resolved );
 				} else {
-					$line[] = isset( $options_map[ $k ][ $val ] ) ? $options_map[ $k ][ $val ] : (string) $val;
+					$line[] = is_scalar( $val ) && isset( $options_map[ $k ][ $val ] ) ? $options_map[ $k ][ $val ] : (string) $val;
 				}
 			}
-			fputcsv( $output, $line );
+			// Escape formula-like values so opening the export can't execute injected spreadsheet formulas.
+			fputcsv( $output, array_map( array( $this, 'csv_safe' ), $line ) );
 		}
 
 		fclose( $output );
@@ -1282,6 +1396,31 @@ class DominoForm_Rest_Entries {
 		if ( ! $form_id ) {
 			return new WP_Error( 'invalid_id', 'Invalid Form ID', array( 'status' => 400 ) );
 		}
+
+		// This endpoint is public, so only expose tallies for published polls whose settings allow
+		// results to be shown. Without this check, any contact form/survey ID could be passed and
+		// every submitted value (names, emails, messages) would be returned as "ad-hoc options".
+		if ( ! current_user_can( 'manage_options' ) ) {
+			$post = get_post( $form_id );
+			if ( ! $post || $post->post_type !== 'dominoform' || $post->post_status !== 'publish' ) {
+				return new WP_Error( 'not_found', 'Poll not found', array( 'status' => 404 ) );
+			}
+			$schema_json = get_post_meta( $form_id, '_dominoform_schema', true );
+			$schema      = is_string( $schema_json ) ? json_decode( $schema_json, true ) : $schema_json;
+			if ( is_string( $schema ) ) {
+				$schema = json_decode( $schema, true ); // Legacy double-encoded schemas.
+			}
+			if ( ! is_array( $schema ) || ! isset( $schema['type'] ) || $schema['type'] !== 'poll' ) {
+				return new WP_Error( 'not_found', 'Poll not found', array( 'status' => 404 ) );
+			}
+			$poll_settings = isset( $schema['settings'] ) && is_array( $schema['settings'] ) ? $schema['settings'] : array();
+			$results_public = ( ! isset( $poll_settings['showResultsAfterVote'] ) || $poll_settings['showResultsAfterVote'] !== false )
+				|| ! empty( $poll_settings['showResultsBeforeVote'] );
+			if ( ! $results_public ) {
+				return new WP_Error( 'results_hidden', 'Results for this poll are not public.', array( 'status' => 403 ) );
+			}
+		}
+
 		$results = $this->calculate_poll_tally( $form_id );
 		return rest_ensure_response( $results );
 	}
@@ -1571,7 +1710,7 @@ class DominoForm_Rest_Entries {
 			if ( empty( $fid ) ) continue;
 
 			// Skip layout blocks
-			if ( in_array( $f['type'], array( 'heading', 'description', 'divider', 'html', 'page_break' ), true ) ) {
+			if ( ! isset( $f['type'] ) || in_array( $f['type'], array( 'heading', 'description', 'divider', 'html', 'page_break' ), true ) ) {
 				continue;
 			}
 

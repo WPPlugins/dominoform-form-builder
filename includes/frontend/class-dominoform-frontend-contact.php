@@ -21,7 +21,8 @@ class DominoForm_Frontend_Contact {
 			return '<!-- DominoForm: Form not found -->';
 		}
 
-		if ( $post->post_status === 'draft' ) {
+		// Treat every non-published status (draft, pending, private, trash) as unpublished.
+		if ( $post->post_status !== 'publish' ) {
 			if ( current_user_can( 'edit_post', $form_id ) ) {
 				return '<div style="padding: 16px 20px; border: 1px dashed #f59e0b; border-radius: 12px; background: #fef3c7; color: #92400e; font-size: 13px; text-align: center; margin: 16px 0;"><strong>🔒 Form in Draft Mode:</strong> Shortcode embedding is disabled until this form is published. Please use the <strong>Preview</strong> feature inside the Form Builder to test this form.</div>';
 			}

@@ -44,7 +44,8 @@ class DominoForm_Frontend_Quiz {
 			return '<!-- DominoForm: Quiz not found -->';
 		}
 
-		if ( $post->post_status === 'draft' ) {
+		// Treat every non-published status (draft, pending, private, trash) as unpublished.
+		if ( $post->post_status !== 'publish' ) {
 			if ( current_user_can( 'edit_post', $form_id ) ) {
 				return '<div style="padding: 16px 20px; border: 1px dashed #f59e0b; border-radius: 12px; background: #fef3c7; color: #92400e; font-size: 13px; text-align: center; margin: 16px 0;"><strong>🔒 Quiz in Draft Mode:</strong> Shortcode embedding is disabled until this quiz/exam is published. Please use the <strong>Preview</strong> feature inside the Quiz Builder to test the exam.</div>';
 			}
@@ -62,7 +63,7 @@ class DominoForm_Frontend_Quiz {
 				'dominoform-frontend',
 				$script_url,
 				array( 'wp-element' ),
-				file_exists( $script_path ) ? filemtime( $script_path ) . '.' . time() : DOMINOFORM_VERSION,
+				file_exists( $script_path ) ? filemtime( $script_path ) : DOMINOFORM_VERSION,
 				true
 			);
 
@@ -84,7 +85,7 @@ class DominoForm_Frontend_Quiz {
 	public function quiz_template_redirect() {
 		$view = get_query_var( 'dominoform_view' );
 		if ( empty( $view ) && isset( $_GET['dominoform_view'] ) ) {
-			$view = sanitize_text_field( $_GET['dominoform_view'] );
+			$view = sanitize_text_field( wp_unslash( $_GET['dominoform_view'] ) );
 		}
 
 		if ( $view !== 'quiz' ) {
@@ -128,7 +129,8 @@ class DominoForm_Frontend_Quiz {
 			wp_die( 'Quiz not found' );
 		}
 
-		if ( $post->post_status === 'draft' ) {
+		// Treat every non-published status (draft, pending, private, trash) as unpublished.
+		if ( $post->post_status !== 'publish' ) {
 			$builder_url = admin_url( 'admin.php?page=dominoform_quiz#/builder/' . $form_id );
 			$is_editor   = current_user_can( 'edit_post', $form_id );
 			?>
@@ -182,7 +184,7 @@ class DominoForm_Frontend_Quiz {
 		$script_url  = DOMINOFORM_URL . 'assets/frontend.js';
 
 		if ( file_exists( $script_path ) ) {
-			wp_enqueue_script( 'dominoform-frontend', $script_url, array( 'wp-element' ), filemtime( $script_path ) . '.' . time(), true );
+			wp_enqueue_script( 'dominoform-frontend', $script_url, array( 'wp-element' ), filemtime( $script_path ), true );
 			wp_localize_script( 'dominoform-frontend', 'dominoFormFrontendData', array(
 				'apiUrl'  => rest_url( 'dominoform/v1/' ),
 				'nonce'   => wp_create_nonce( 'wp_rest' ),
@@ -195,7 +197,12 @@ class DominoForm_Frontend_Quiz {
 			) );
 		}
 
+		// The schema is stored as a JSON string; it must be decoded before reading settings
+		// (previously it was never decoded, so the institution name never reached the title).
 		$schema = get_post_meta( $form_id, '_dominoform_schema', true );
+		if ( is_string( $schema ) ) {
+			$schema = json_decode( $schema, true );
+		}
 		if ( ! is_array( $schema ) ) {
 			$schema = array();
 		}

@@ -85,7 +85,7 @@ class DominoForm_Admin {
 
 	public function register_menu() {
 		$unread = (int) get_option( 'dominoform_unread_submissions_count', 0 );
-		$badge  = $unread > 0 ? ' <span class="update-plugins count-' . $unread . '"><span class="plugin-count">' . $unread . '</span></span>' : '';
+		$badge  = $unread > 0 ? ' <span class="update-plugins count-' . absint( $unread ) . '"><span class="plugin-count">' . absint( $unread ) . '</span></span>' : '';
 
 		add_menu_page(
 			__( 'DominoForm', 'dominoform-form-builder' ),
@@ -111,14 +111,15 @@ class DominoForm_Admin {
 	}
 
 	public function handle_mark_read() {
-		if ( isset( $_GET['page'] ) && $_GET['page'] === 'dominoform_submissions' ) {
+		// admin_init fires before the menu capability check, so verify the user can actually view submissions.
+		if ( isset( $_GET['page'] ) && 'dominoform_submissions' === sanitize_text_field( wp_unslash( $_GET['page'] ) ) && current_user_can( 'manage_options' ) ) {
 			update_option( 'dominoform_unread_submissions_count', 0 );
 		}
 	}
 
 	public function display_admin_notices() {
 		if ( ! current_user_can( 'manage_options' ) ) return;
-		if ( isset( $_GET['page'] ) && strpos( $_GET['page'], 'dominoform' ) !== false ) return;
+		if ( isset( $_GET['page'] ) && strpos( sanitize_text_field( wp_unslash( $_GET['page'] ) ), 'dominoform' ) !== false ) return;
 		
 		$unread = (int) get_option( 'dominoform_unread_submissions_count', 0 );
 		if ( $unread <= 0 ) return;
@@ -129,7 +130,7 @@ class DominoForm_Admin {
 		$url    = admin_url( 'admin.php?page=dominoform_submissions' );
 		
 		echo '<div class="notice notice-info is-dismissible" style="border-left: 4px solid #7c3aed; padding: 12px 15px; background: #faf5ff; border-radius: 4px; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin: 15px 0;">';
-		echo '<p style="font-size: 14px; margin: 0; color: #1e1b4b;"><strong style="color: #6b21a8;">🎉 DominoForm Notification:</strong> You have <strong>' . $unread . '</strong> new unread submission(s)! Latest response received from <strong>' . esc_html( $title ) . '</strong> (' . esc_html( $type ) . '). <a href="' . esc_url( $url ) . '" class="button button-primary button-small" style="background: #7c3aed; border-color: #6d28d9; margin-left: 12px; font-weight: 600; border-radius: 6px;">Open Submissions Dashboard &rarr;</a></p>';
+		echo '<p style="font-size: 14px; margin: 0; color: #1e1b4b;"><strong style="color: #6b21a8;">🎉 DominoForm Notification:</strong> You have <strong>' . absint( $unread ) . '</strong> new unread submission(s)! Latest response received from <strong>' . esc_html( $title ) . '</strong> (' . esc_html( $type ) . '). <a href="' . esc_url( $url ) . '" class="button button-primary button-small" style="background: #7c3aed; border-color: #6d28d9; margin-left: 12px; font-weight: 600; border-radius: 6px;">Open Submissions Dashboard &rarr;</a></p>';
 		echo '</div>';
 	}
 
@@ -150,9 +151,9 @@ class DominoForm_Admin {
 		
 		echo '<div style="font-family: -apple-system, BlinkMacSystemFont, \'Segoe UI\', Roboto, Oxygen-Sans, Ubuntu, Cantarell, \'Helvetica Neue\', sans-serif;">';
 		echo '<div style="display: flex; justify-content: space-between; align-items: center; background: #faf5ff; padding: 14px 16px; border-radius: 10px; border: 1px solid #e9d8fd; margin-bottom: 16px;">';
-		echo '<div><span style="font-size: 26px; font-weight: 800; color: #6b21a8; line-height: 1;">' . $total_count . '</span><br><span style="font-size: 12px; font-weight: 600; color: #737373; text-transform: uppercase; letter-spacing: 0.5px;">Total Responses</span></div>';
+		echo '<div><span style="font-size: 26px; font-weight: 800; color: #6b21a8; line-height: 1;">' . absint( $total_count ) . '</span><br><span style="font-size: 12px; font-weight: 600; color: #737373; text-transform: uppercase; letter-spacing: 0.5px;">Total Responses</span></div>';
 		if ( $unread > 0 ) {
-			echo '<span style="background: #ef4444; color: white; padding: 5px 12px; border-radius: 20px; font-weight: 700; font-size: 12px; box-shadow: 0 2px 4px rgba(239, 68, 68, 0.3);">' . $unread . ' New Unread!</span>';
+			echo '<span style="background: #ef4444; color: white; padding: 5px 12px; border-radius: 20px; font-weight: 700; font-size: 12px; box-shadow: 0 2px 4px rgba(239, 68, 68, 0.3);">' . absint( $unread ) . ' New Unread!</span>';
 		} else {
 			echo '<span style="background: #10b981; color: white; padding: 5px 12px; border-radius: 20px; font-weight: 700; font-size: 12px;">Up to Date</span>';
 		}
@@ -167,7 +168,8 @@ class DominoForm_Admin {
 				$post = get_post( $row['form_id'] );
 				$form_title = $post ? $post->post_title : 'Deleted Form';
 				$schema = get_post_meta( $row['form_id'], '_dominoform_schema', true );
-				$type = isset( $schema['type'] ) ? ucfirst( $schema['type'] ) : 'Form';
+				$schema = is_string( $schema ) ? json_decode( $schema, true ) : $schema;
+				$type = ( is_array( $schema ) && isset( $schema['type'] ) ) ? ucfirst( $schema['type'] ) : 'Form';
 				echo '<li style="padding: 10px 0; border-bottom: 1px solid #f3f4f6; display: flex; justify-content: space-between; align-items: center;">';
 				echo '<span style="overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 65%;"><strong>' . esc_html( $form_title ) . '</strong> <span style="color: #6b7280; font-size: 11px; font-weight: 600;">[' . esc_html( $type ) . ']</span></span>';
 				echo '<span style="color: #9ca3af; font-size: 11px; flex-shrink: 0;">' . esc_html( date_i18n( 'M j, Y H:i', strtotime( $row['created_at'] ) ) ) . '</span>';

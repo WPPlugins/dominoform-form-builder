@@ -14,7 +14,7 @@ class DominoForm_Bulk_Importer {
 	 */
 	public static function clean_and_parse_json( $raw_text ) {
 		if ( empty( $raw_text ) || ! is_string( $raw_text ) ) {
-			return new WP_Error( 'empty_input', __( 'Input is empty. Please paste your DominoForm Quiz JSON.', 'dominoform' ) );
+			return new WP_Error( 'empty_input', __( 'Input is empty. Please paste your DominoForm Quiz JSON.', 'dominoform-form-builder' ) );
 		}
 
 		$cleaned = trim( $raw_text );
@@ -38,7 +38,7 @@ class DominoForm_Bulk_Importer {
 			$error_msg = json_last_error_msg();
 			return new WP_Error(
 				'invalid_json',
-				sprintf( __( 'We couldn\'t read this as valid JSON (%s). Please verify the format or copy the AI instructions again.', 'dominoform' ), $error_msg ),
+				sprintf( __( 'We couldn\'t read this as valid JSON (%s). Please verify the format or copy the AI instructions again.', 'dominoform-form-builder' ), $error_msg ),
 				array( 'raw_snippet' => mb_substr( $cleaned, 0, 200 ) )
 			);
 		}
@@ -51,7 +51,7 @@ class DominoForm_Bulk_Importer {
 	 */
 	public static function validate_payload( $data, $options = array() ) {
 		if ( ! is_array( $data ) ) {
-			return new WP_Error( 'invalid_data', __( 'Parsed content is not a valid JSON object.', 'dominoform' ) );
+			return new WP_Error( 'invalid_data', __( 'Parsed content is not a valid JSON object.', 'dominoform-form-builder' ) );
 		}
 
 		// Check format and version
@@ -59,13 +59,13 @@ class DominoForm_Bulk_Importer {
 		if ( $format !== self::FORMAT_NAME && $format !== 'dominoform' ) {
 			return new WP_Error(
 				'unsupported_format',
-				sprintf( __( 'Unsupported format "%s". Expected "%s".', 'dominoform' ), esc_html( $format ), self::FORMAT_NAME )
+				sprintf( __( 'Unsupported format "%s". Expected "%s".', 'dominoform-form-builder' ), esc_html( $format ), self::FORMAT_NAME )
 			);
 		}
 
 		$questions_raw = isset( $data['questions'] ) && is_array( $data['questions'] ) ? $data['questions'] : null;
 		if ( $questions_raw === null ) {
-			return new WP_Error( 'missing_questions', __( 'No "questions" array found in the JSON payload.', 'dominoform' ) );
+			return new WP_Error( 'missing_questions', __( 'No "questions" array found in the JSON payload.', 'dominoform-form-builder' ) );
 		}
 
 		$max_limit = apply_filters( 'dominoform_bulk_import_limit', self::DEFAULT_LIMIT );
@@ -73,7 +73,7 @@ class DominoForm_Bulk_Importer {
 		if ( $total_raw > $max_limit ) {
 			return new WP_Error(
 				'limit_exceeded',
-				sprintf( __( 'This import contains %d questions, which exceeds the maximum allowed limit of %d.', 'dominoform' ), $total_raw, $max_limit )
+				sprintf( __( 'This import contains %d questions, which exceeds the maximum allowed limit of %d.', 'dominoform-form-builder' ), $total_raw, $max_limit )
 			);
 		}
 
@@ -104,7 +104,7 @@ class DominoForm_Bulk_Importer {
 			if ( ! is_array( $q ) ) {
 				$invalid_questions[] = array(
 					'index'  => $q_num,
-					'errors' => array( __( 'Question item must be a JSON object.', 'dominoform' ) ),
+					'errors' => array( __( 'Question item must be a JSON object.', 'dominoform-form-builder' ) ),
 					'raw'    => $q,
 				);
 				continue;
@@ -113,7 +113,7 @@ class DominoForm_Bulk_Importer {
 			// 1. Question Title / Prompt
 			$title = isset( $q['question'] ) ? trim( $q['question'] ) : ( isset( $q['title'] ) ? trim( $q['title'] ) : '' );
 			if ( empty( $title ) ) {
-				$item_errors[] = sprintf( __( 'Question %d: Question text is missing or empty.', 'dominoform' ), $q_num );
+				$item_errors[] = sprintf( __( 'Question %d: Question text is missing or empty.', 'dominoform-form-builder' ), $q_num );
 			}
 
 			// 2. Type validation
@@ -127,7 +127,7 @@ class DominoForm_Bulk_Importer {
 			}
 
 			if ( ! in_array( $type, array( 'single_choice', 'multiple_choice', 'true_false' ), true ) ) {
-				$item_errors[] = sprintf( __( 'Question %d: Unsupported question type "%s".', 'dominoform' ), $q_num, esc_html( $type ) );
+				$item_errors[] = sprintf( __( 'Question %d: Unsupported question type "%s".', 'dominoform-form-builder' ), $q_num, esc_html( $type ) );
 			}
 
 			if ( isset( $type_counts[ $type ] ) ) {
@@ -142,7 +142,7 @@ class DominoForm_Bulk_Importer {
 			$option_ids = array();
 
 			if ( count( $options ) < 2 ) {
-				$item_errors[] = sprintf( __( 'Question %d: At least 2 answer options are required (found %d).', 'dominoform' ), $q_num, count( $options ) );
+				$item_errors[] = sprintf( __( 'Question %d: At least 2 answer options are required (found %d).', 'dominoform-form-builder' ), $q_num, count( $options ) );
 			} else {
 				foreach ( $options as $opt_idx => $opt ) {
 					if ( is_string( $opt ) ) {
@@ -157,10 +157,10 @@ class DominoForm_Bulk_Importer {
 					}
 
 					if ( empty( $opt_text ) ) {
-						$item_errors[] = sprintf( __( 'Question %d: Option %d text cannot be empty.', 'dominoform' ), $q_num, $opt_idx + 1 );
+						$item_errors[] = sprintf( __( 'Question %d: Option %d text cannot be empty.', 'dominoform-form-builder' ), $q_num, $opt_idx + 1 );
 					}
 					if ( in_array( $opt_id, $option_ids, true ) ) {
-						$item_errors[] = sprintf( __( 'Question %d: Duplicate option ID "%s".', 'dominoform' ), $q_num, esc_html( $opt_id ) );
+						$item_errors[] = sprintf( __( 'Question %d: Duplicate option ID "%s".', 'dominoform-form-builder' ), $q_num, esc_html( $opt_id ) );
 					}
 
 					$option_ids[] = $opt_id;
@@ -187,7 +187,7 @@ class DominoForm_Bulk_Importer {
 			}
 			if ( ! empty( $missing_keys ) ) {
 				$item_errors[] = sprintf(
-					__( 'Question %d: Correct answer ID(s) "%s" do not match any option ID.', 'dominoform' ),
+					__( 'Question %d: Correct answer ID(s) "%s" do not match any option ID.', 'dominoform-form-builder' ),
 					$q_num,
 					implode( ', ', array_map( 'esc_html', $missing_keys ) )
 				);
@@ -200,10 +200,10 @@ class DominoForm_Bulk_Importer {
 			if ( empty( $correct_answers ) ) {
 				if ( ! $needs_review ) {
 					$needs_review = true;
-					$item_warnings[] = sprintf( __( 'Question %d: No correct answer specified. Marked for review.', 'dominoform' ), $q_num );
+					$item_warnings[] = sprintf( __( 'Question %d: No correct answer specified. Marked for review.', 'dominoform-form-builder' ), $q_num );
 				}
 			} elseif ( ( $type === 'single_choice' || $type === 'true_false' ) && count( $correct_answers ) > 1 ) {
-				$item_warnings[] = sprintf( __( 'Question %d: Single-choice question has %d correct answers.', 'dominoform' ), $q_num, count( $correct_answers ) );
+				$item_warnings[] = sprintf( __( 'Question %d: Single-choice question has %d correct answers.', 'dominoform-form-builder' ), $q_num, count( $correct_answers ) );
 				$needs_review = true;
 			}
 
@@ -241,7 +241,7 @@ class DominoForm_Bulk_Importer {
 			if ( ! empty( $normalized_title ) ) {
 				if ( isset( $seen_titles[ $normalized_title ] ) ) {
 					$is_duplicate = true;
-					$item_warnings[] = sprintf( __( 'Question %d appears to be a duplicate of Question %d.', 'dominoform' ), $q_num, $seen_titles[ $normalized_title ] );
+					$item_warnings[] = sprintf( __( 'Question %d appears to be a duplicate of Question %d.', 'dominoform-form-builder' ), $q_num, $seen_titles[ $normalized_title ] );
 				} else {
 					$seen_titles[ $normalized_title ] = $q_num;
 				}
@@ -312,7 +312,7 @@ class DominoForm_Bulk_Importer {
 		$skip_duplicates = ! empty( $args['skip_duplicates'] );
 
 		if ( ! is_array( $questions_data ) || empty( $questions_data ) ) {
-			return new WP_Error( 'empty_questions', __( 'No questions provided for insertion.', 'dominoform' ) );
+			return new WP_Error( 'empty_questions', __( 'No questions provided for insertion.', 'dominoform-form-builder' ) );
 		}
 
 		$bulk_import_id = 'import_' . time() . '_' . wp_generate_password( 6, false, false );
@@ -468,7 +468,7 @@ class DominoForm_Bulk_Importer {
 
 			// Append questions
 			$schema['questions'] = array_merge( $schema['questions'], $imported_questions );
-			update_post_meta( $quiz_id, '_dominoform_schema', wp_json_encode( $schema, JSON_UNESCAPED_UNICODE ) );
+			update_post_meta( $quiz_id, '_dominoform_schema', wp_slash( wp_json_encode( $schema, JSON_UNESCAPED_UNICODE ) ) );
 
 			// Store import batch record in post meta for Undo
 			$history = get_post_meta( $quiz_id, '_dominoform_bulk_imports', true );
@@ -513,7 +513,7 @@ class DominoForm_Bulk_Importer {
 	 */
 	public static function undo_import( $bulk_import_id, $quiz_id = 0 ) {
 		if ( empty( $bulk_import_id ) ) {
-			return new WP_Error( 'missing_id', __( 'Invalid batch import ID.', 'dominoform' ) );
+			return new WP_Error( 'missing_id', __( 'Invalid batch import ID.', 'dominoform-form-builder' ) );
 		}
 
 		$removed_count = 0;
@@ -537,7 +537,7 @@ class DominoForm_Bulk_Importer {
 					return ! isset( $q['bulk_import_id'] ) || $q['bulk_import_id'] !== $bulk_import_id;
 				} ) );
 				$removed_count += ( $initial_count - count( $schema['questions'] ) );
-				update_post_meta( $quiz_id, '_dominoform_schema', wp_json_encode( $schema, JSON_UNESCAPED_UNICODE ) );
+				update_post_meta( $quiz_id, '_dominoform_schema', wp_slash( wp_json_encode( $schema, JSON_UNESCAPED_UNICODE ) ) );
 			}
 
 			// Clean from history

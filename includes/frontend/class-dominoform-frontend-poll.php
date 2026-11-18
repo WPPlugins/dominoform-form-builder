@@ -48,7 +48,8 @@ class DominoForm_Frontend_Poll {
 			return '<!-- DominoForm: Poll not found -->';
 		}
 
-		if ( $post->post_status === 'draft' ) {
+		// Treat every non-published status (draft, pending, private, trash) as unpublished.
+		if ( $post->post_status !== 'publish' ) {
 			if ( current_user_can( 'edit_post', $form_id ) ) {
 				return '<div style="padding: 16px 20px; border: 1px dashed #f59e0b; border-radius: 12px; background: #fef3c7; color: #92400e; font-size: 13px; text-align: center; margin: 16px 0;"><strong>🔒 Poll in Draft Mode:</strong> Shortcode embedding is disabled until this poll is published. Please use the <strong>Preview</strong> feature inside the Polls Dashboard to view this poll.</div>';
 			}
@@ -73,6 +74,8 @@ class DominoForm_Frontend_Poll {
 			$schema = array();
 		}
 
+		// This schema is embedded in public HTML, so strip admin-only settings (recipients, webhooks).
+		$schema = DominoForm_Rest_Forms::sanitize_schema_for_public( $schema );
 		$this->enqueue_frontend_assets( $form_id, $schema );
 
 		return '<div class="dominoform-frontend-root" data-form-id="' . esc_attr( $form_id ) . '" data-initial-schema="' . esc_attr( wp_json_encode( $schema ) ) . '"></div>';
@@ -81,7 +84,7 @@ class DominoForm_Frontend_Poll {
 	public function poll_template_redirect() {
 		$view = get_query_var( 'dominoform_view' );
 		if ( empty( $view ) && isset( $_GET['dominoform_view'] ) ) {
-			$view = sanitize_text_field( $_GET['dominoform_view'] );
+			$view = sanitize_text_field( wp_unslash( $_GET['dominoform_view'] ) );
 		}
 
 		if ( $view !== 'poll' ) return;
@@ -135,7 +138,8 @@ class DominoForm_Frontend_Poll {
 			wp_die( 'Poll not found' );
 		}
 
-		if ( $post->post_status === 'draft' ) {
+		// Treat every non-published status (draft, pending, private, trash) as unpublished.
+		if ( $post->post_status !== 'publish' ) {
 			$dashboard_url = admin_url( 'admin.php?page=dominoform_poll' );
 			$is_editor     = current_user_can( 'edit_post', $form_id );
 			?>
@@ -198,6 +202,8 @@ class DominoForm_Frontend_Poll {
 			$schema = array();
 		}
 
+		// This schema is embedded in public HTML, so strip admin-only settings (recipients, webhooks).
+		$schema = DominoForm_Rest_Forms::sanitize_schema_for_public( $schema );
 		$this->enqueue_frontend_assets( $form_id, $schema );
 
 		$title = esc_html( $post->post_title );

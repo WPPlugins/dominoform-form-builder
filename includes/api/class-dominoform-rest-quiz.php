@@ -113,12 +113,30 @@ class DominoForm_Rest_Quiz {
 		register_rest_route( $ns, '/quiz/leaderboard/(?P<id>\d+)', array(
 			'methods'             => 'GET',
 			'callback'            => array( $this, 'get_quiz_leaderboard' ),
-			'permission_callback' => '__return_true',
+			// Only the admin Quiz dashboard consumes this; it exposes candidate names and scores,
+			// so it must not be public.
+			'permission_callback' => array( $this, 'admin_permission' ),
 		) );
 	}
 
 	public function admin_permission() {
 		return current_user_can( 'manage_options' );
+	}
+
+	/**
+	 * Safely reads a property from a user account. Returns '' if the user no longer exists,
+	 * avoiding fatal "property on false" errors for attempts made by since-deleted users.
+	 *
+	 * @param int    $user_id User ID.
+	 * @param string $field   WP_User property (e.g. display_name, user_email).
+	 * @return string
+	 */
+	private static function user_field( $user_id, $field ) {
+		if ( ! $user_id ) {
+			return '';
+		}
+		$user = get_userdata( $user_id );
+		return ( $user && isset( $user->$field ) ) ? (string) $user->$field : '';
 	}
 
 	// ==================== QUESTION BANK METHODS ====================
@@ -192,7 +210,7 @@ class DominoForm_Rest_Quiz {
 				$validation = DominoForm_Bulk_Importer::validate_payload( $payload );
 				return is_wp_error( $validation ) ? $validation : rest_ensure_response( $validation );
 			}
-			return new WP_Error( 'empty_input', __( 'Please provide raw JSON text to validate.', 'dominoform' ), array( 'status' => 400 ) );
+			return new WP_Error( 'empty_input', __( 'Please provide raw JSON text to validate.', 'dominoform-form-builder' ), array( 'status' => 400 ) );
 		}
 
 		$parsed = DominoForm_Bulk_Importer::clean_and_parse_json( $raw_json );
@@ -214,7 +232,7 @@ class DominoForm_Rest_Quiz {
 		);
 
 		if ( ! is_array( $questions ) || empty( $questions ) ) {
-			return new WP_Error( 'empty_questions', __( 'No questions provided for import.', 'dominoform' ), array( 'status' => 400 ) );
+			return new WP_Error( 'empty_questions', __( 'No questions provided for import.', 'dominoform-form-builder' ), array( 'status' => 400 ) );
 		}
 
 		$result = DominoForm_Bulk_Importer::normalize_and_import( $questions, $args );
@@ -226,7 +244,7 @@ class DominoForm_Rest_Quiz {
 		$quiz_id        = intval( $request->get_param( 'quiz_id' ) );
 
 		if ( empty( $bulk_import_id ) ) {
-			return new WP_Error( 'missing_id', __( 'Invalid batch import ID.', 'dominoform' ), array( 'status' => 400 ) );
+			return new WP_Error( 'missing_id', __( 'Invalid batch import ID.', 'dominoform-form-builder' ), array( 'status' => 400 ) );
 		}
 
 		$result = DominoForm_Bulk_Importer::undo_import( $bulk_import_id, $quiz_id );
@@ -245,8 +263,15 @@ class DominoForm_Rest_Quiz {
 		if ( ! $post || $post->post_type !== 'dominoform' ) {
 			return new WP_Error( 'not_found', 'Quiz not found.', array( 'status' => 404 ) );
 		}
+		// Unpublished quizzes (draft/pending/private/trash) cannot be attempted by the public.
+		if ( $post->post_status !== 'publish' && ! current_user_can( 'edit_post', $quiz_id ) ) {
+			return new WP_Error( 'unpublished', 'This assessment is currently unpublished (draft mode).', array( 'status' => 403 ) );
+		}
 
 		$schema = json_decode( get_post_meta( $quiz_id, '_dominoform_schema', true ), true );
+		if ( ! is_array( $schema ) ) {
+			$schema = array();
+		}
 		$settings = isset( $schema['quiz_settings'] ) && is_array( $schema['quiz_settings'] )
 			? $schema['quiz_settings']
 			: ( isset( $schema['settings'] ) && is_array( $schema['settings'] ) ? $schema['settings'] : array() );
@@ -276,7 +301,7 @@ class DominoForm_Rest_Quiz {
 		// 3. Password / Access Code Check
 		if ( ! empty( $settings['requirePassword'] ) && ! empty( $settings['quizPassword'] ) ) {
 			$submitted_pass = strval( $request->get_param( 'password' ) );
-			if ( $submitted_pass !== strval( $settings['quizPassword'] ) ) {
+			if ( ! hash_equals( strval( $settings['quizPassword'] ), $submitted_pass ) ) {
 				return new WP_Error( 'invalid_password', 'Incorrect quiz access password.', array( 'status' => 403 ) );
 			}
 		}
@@ -319,6 +344,7 @@ class DominoForm_Rest_Quiz {
 				$q_snap['id'] = 'q_' . ( $idx + 1 );
 			}
 		}
+		unset( $q_snap ); // Break the reference so later loops can't overwrite the last question.
 
 		// 6. Compute Timing
 		$timer_enabled = ! empty( $settings['enableTimer'] );
@@ -351,10 +377,10 @@ class DominoForm_Rest_Quiz {
 			$student_id = sanitize_text_field( $request->get_param( 'student_id' ) ? $request->get_param( 'student_id' ) : $request->get_param( 'reg_no' ) );
 
 			if ( empty( $cand_name ) && $user_id ) {
-				$cand_name = get_userdata( $user_id )->display_name;
+				$cand_name = self::user_field( $user_id, 'display_name' );
 			}
 			if ( empty( $cand_email ) && $user_id ) {
-				$cand_email = get_userdata( $user_id )->user_email;
+				$cand_email = self::user_field( $user_id, 'user_email' );
 			}
 
 			$participant_data = array(
@@ -365,11 +391,11 @@ class DominoForm_Rest_Quiz {
 		} else {
 			if ( empty( $participant_data['name'] ) ) {
 				$cand_name = sanitize_text_field( $request->get_param( 'candidate_name' ) ? $request->get_param( 'candidate_name' ) : $request->get_param( 'name' ) );
-				$participant_data['name'] = $cand_name ? $cand_name : ( $user_id ? get_userdata( $user_id )->display_name : '' );
+				$participant_data['name'] = $cand_name ? $cand_name : self::user_field( $user_id, 'display_name' );
 			}
 			if ( empty( $participant_data['email'] ) ) {
 				$cand_email = sanitize_email( $request->get_param( 'candidate_email' ) ? $request->get_param( 'candidate_email' ) : $request->get_param( 'email' ) );
-				$participant_data['email'] = $cand_email ? $cand_email : ( $user_id ? get_userdata( $user_id )->user_email : '' );
+				$participant_data['email'] = $cand_email ? $cand_email : self::user_field( $user_id, 'user_email' );
 			}
 		}
 
@@ -432,7 +458,7 @@ class DominoForm_Rest_Quiz {
 			return new WP_Error( 'not_found', 'Attempt record not found.', array( 'status' => 404 ) );
 		}
 
-		if ( in_array( $row['status'], array( 'submitted', 'auto_submitted', 'graded' ), true ) ) {
+		if ( in_array( $row['status'], array( 'submitted', 'auto_submitted', 'graded', 'pending_review', 'finalizing' ), true ) ) {
 			return rest_ensure_response( array( 'finalized' => true ) );
 		}
 
@@ -441,8 +467,10 @@ class DominoForm_Rest_Quiz {
 		if ( ! empty( $row['expires_at'] ) ) {
 			$expiry_timestamp = strtotime( $row['expires_at'] );
 			if ( $now > ( $expiry_timestamp + 15 ) ) {
-				// Expired: Finalize immediately
-				$this->finalize_attempt_record( $row, $answers, true );
+				// Expired: finalize immediately using the answers saved before the deadline,
+				// not the ones in this (post-deadline) request.
+				$saved = json_decode( (string) $row['answers_data'], true );
+				$this->finalize_attempt_record( $row, is_array( $saved ) ? $saved : array(), true );
 				return rest_ensure_response( array( 'finalized' => true, 'expired' => true ) );
 			}
 		}
@@ -483,7 +511,7 @@ class DominoForm_Rest_Quiz {
 		}
 
 		// Idempotency: If already finalized, return existing score
-		if ( in_array( $row['status'], array( 'submitted', 'auto_submitted', 'graded', 'pending_review' ), true ) ) {
+		if ( in_array( $row['status'], array( 'submitted', 'auto_submitted', 'graded', 'pending_review', 'finalizing' ), true ) ) {
 			return rest_ensure_response( $this->format_submission_response( $row ) );
 		}
 
@@ -502,13 +530,40 @@ class DominoForm_Rest_Quiz {
 			$cand_info['student_id'] = sanitize_text_field( $request->get_param( 'student_id' ) );
 		}
 
-		$finalized_row = $this->finalize_attempt_record( $row, $answers, false, $time_taken, $violations, $cand_info );
+		// Enforce the server-side timer: a submission arriving well after expiry (beyond a grace window
+		// for network latency) is scored on the last auto-saved answers, not on answers changed after
+		// time ran out. The client auto-saves ~1s after every answer change, so nothing legit is lost.
+		$is_late = false;
+		if ( ! empty( $row['expires_at'] ) ) {
+			$grace_seconds = 60;
+			if ( current_time( 'timestamp' ) > ( strtotime( $row['expires_at'] ) + $grace_seconds ) ) {
+				$is_late = true;
+				$saved   = json_decode( (string) $row['answers_data'], true );
+				$answers = is_array( $saved ) ? $saved : array();
+			}
+		}
+
+		$finalized_row = $this->finalize_attempt_record( $row, $answers, $is_late, $time_taken, $violations, $cand_info );
+		if ( ! $finalized_row ) {
+			return new WP_Error( 'finalize_failed', 'Unable to record your submission. Please try again.', array( 'status' => 500 ) );
+		}
 		return rest_ensure_response( $this->format_submission_response( $finalized_row ) );
 	}
 
 	private function finalize_attempt_record( $row, $answers, $is_auto = false, $time_taken = 0, $violations = 0, $cand_info = array() ) {
 		global $wpdb;
 		$table = $wpdb->prefix . 'dominoform_quiz_attempts';
+
+		// Atomically claim the attempt. Two concurrent requests (double-click, submit racing an
+		// expiry auto-save) previously both scored it, creating duplicate entries and emails.
+		$claimed = $wpdb->query( $wpdb->prepare(
+			"UPDATE $table SET status = 'finalizing' WHERE id = %d AND status = 'in_progress'",
+			$row['id']
+		) );
+		if ( ! $claimed ) {
+			// Another request already finalized (or is finalizing) this attempt; return its current state.
+			return $wpdb->get_row( $wpdb->prepare( "SELECT * FROM $table WHERE id = %d", $row['id'] ), ARRAY_A );
+		}
 
 		// Reconcile and backfill participant demographic details
 		$participant = ! empty( $row['participant_data'] ) ? json_decode( $row['participant_data'], true ) : array();
@@ -600,7 +655,12 @@ class DominoForm_Rest_Quiz {
 					'answers'          => $answers,
 				) ),
 				'score'      => $score_report['earned_points'],
-			)
+				'status'     => 'unread',
+				// Explicit site-local timestamp, matching contact/survey/poll entries (the column
+				// default would use the DB server's clock and skew dashboard date filters).
+				'created_at' => current_time( 'mysql' ),
+			),
+			array( '%d', '%d', '%s', '%f', '%s', '%s' )
 		);
 
 		// Notifications
@@ -641,10 +701,15 @@ class DominoForm_Rest_Quiz {
 
 		$part_name = ! empty( $participant['name'] )
 			? $participant['name']
-			: ( $attempt_row['user_id'] ? get_userdata( $attempt_row['user_id'] )->display_name : 'Guest Examinee' );
+			: self::user_field( $attempt_row['user_id'], 'display_name' );
+		if ( $part_name === '' ) {
+			$part_name = 'Guest Examinee';
+		}
 		$part_email = ! empty( $participant['email'] )
 			? sanitize_email( $participant['email'] )
-			: ( $attempt_row['user_id'] ? get_userdata( $attempt_row['user_id'] )->user_email : '' );
+			: self::user_field( $attempt_row['user_id'], 'user_email' );
+		// Participant data is user-supplied: strip CR/LF so it can't inject extra mail headers.
+		$part_name = sanitize_text_field( $part_name );
 		$student_id = ! empty( $participant['student_id'] ) ? $participant['student_id'] : '';
 
 		$is_passed  = ! empty( $score_report['is_passed'] );
@@ -791,7 +856,7 @@ class DominoForm_Rest_Quiz {
 	}
 
 	private function format_submission_response( $attempt_row ) {
-		$score_data = json_decode( $attempt_row['score_data'], true );
+		$score_data = json_decode( (string) $attempt_row['score_data'], true );
 		$quiz_id    = intval( $attempt_row['quiz_id'] );
 		$schema     = json_decode( get_post_meta( $quiz_id, '_dominoform_schema', true ), true );
 		$settings   = isset( $schema['quiz_settings'] ) && is_array( $schema['quiz_settings'] )
@@ -960,8 +1025,15 @@ class DominoForm_Rest_Quiz {
 		$settings = isset( $schema['quiz_settings'] ) && is_array( $schema['quiz_settings'] )
 			? $schema['quiz_settings']
 			: ( isset( $schema['settings'] ) && is_array( $schema['settings'] ) ? $schema['settings'] : array() );
-		$req_pct  = isset( $settings['passing_percentage'] ) ? floatval( $settings['passing_percentage'] ) : ( isset( $settings['passingPercentage'] ) ? floatval( $settings['passingPercentage'] ) : 60.0 );
-		$is_pass  = ( $pct >= $req_pct );
+		// Mirror DominoForm_Quiz_Scoring: honour "pass by marks" as well as "pass by percentage"
+		// (previously manual grading always used the percentage rule, flipping marks-based outcomes).
+		if ( isset( $settings['passCriteria'] ) && $settings['passCriteria'] === 'marks' ) {
+			$req_marks = isset( $settings['requiredMarks'] ) ? floatval( $settings['requiredMarks'] ) : 0.0;
+			$is_pass   = ( $earned >= $req_marks );
+		} else {
+			$req_pct = isset( $settings['passingPercentage'] ) ? floatval( $settings['passingPercentage'] ) : ( isset( $settings['passing_percentage'] ) ? floatval( $settings['passing_percentage'] ) : 60.0 );
+			$is_pass = ( $pct >= $req_pct );
+		}
 
 		$score_data['earned_points'] = $earned;
 		$score_data['percentage']    = $pct;
@@ -980,6 +1052,10 @@ class DominoForm_Rest_Quiz {
 			array( 'id' => $id )
 		);
 
+		// Keep the unified Submissions record in sync with the graded result, otherwise the
+		// Submissions hub and CSV export keep showing the pre-grading score.
+		$this->sync_entry_with_attempt( $row['quiz_id'], $id, $earned, $max_points, $pct, $is_pass );
+
 		return rest_ensure_response( array(
 			'success'        => true,
 			'score'          => $earned,
@@ -991,6 +1067,52 @@ class DominoForm_Rest_Quiz {
 			'is_passed'      => $is_pass,
 			'pass_fail'      => $is_pass ? 'PASS' : 'FAIL',
 		) );
+	}
+
+	/**
+	 * Updates the generic entries-table row created for a quiz attempt after (re)grading.
+	 *
+	 * The row is located by its JSON payload, which always starts with the attempt_id key
+	 * (see finalize_attempt_record), so the LIKE prefix match is exact.
+	 *
+	 * @param int   $quiz_id    Quiz post ID.
+	 * @param int   $attempt_id Attempt ID.
+	 * @param float $earned     Earned points.
+	 * @param float $max        Maximum points.
+	 * @param float $pct        Percentage.
+	 * @param bool  $is_pass    Whether the attempt passed.
+	 */
+	private function sync_entry_with_attempt( $quiz_id, $attempt_id, $earned, $max, $pct, $is_pass ) {
+		global $wpdb;
+		$entries_table = $wpdb->prefix . 'dominoform_entries';
+		$prefixes      = array( '{"attempt_id":' . intval( $attempt_id ) . ',', '{"attempt_id":"' . intval( $attempt_id ) . '",' );
+
+		foreach ( $prefixes as $prefix ) {
+			$entry = $wpdb->get_row( $wpdb->prepare(
+				"SELECT id, entry_data FROM $entries_table WHERE form_id = %d AND entry_data LIKE %s LIMIT 1",
+				intval( $quiz_id ),
+				$wpdb->esc_like( $prefix ) . '%'
+			), ARRAY_A );
+			if ( ! $entry ) {
+				continue;
+			}
+			$data = json_decode( $entry['entry_data'], true );
+			if ( ! is_array( $data ) ) {
+				return;
+			}
+			$data['score']      = $earned;
+			$data['max_score']  = $max;
+			$data['percentage'] = $pct;
+			$data['is_passed']  = (bool) $is_pass;
+			$wpdb->update(
+				$entries_table,
+				array( 'entry_data' => wp_json_encode( $data ), 'score' => $earned ),
+				array( 'id' => intval( $entry['id'] ) ),
+				array( '%s', '%f' ),
+				array( '%d' )
+			);
+			return;
+		}
 	}
 
 	public function delete_attempt( $request ) {
@@ -1031,7 +1153,7 @@ class DominoForm_Rest_Quiz {
 
 		// Fetch attempts
 		$attempts = $wpdb->get_results( $wpdb->prepare(
-			"SELECT id, percentage, is_passed, score_data, answers_data, submitted_at, time_taken_seconds FROM $table WHERE quiz_id = %d AND status IN ('graded', 'submitted', 'auto_submitted') ORDER BY id ASC LIMIT 500",
+			"SELECT id, percentage, is_passed, score_data, answers_data, submitted_at, time_taken_seconds FROM $table WHERE quiz_id = %d AND status IN ('graded', 'submitted', 'auto_submitted') ORDER BY id DESC LIMIT 10000", // Newest first; was the OLDEST 500 only, so charts ignored recent attempts.
 			$quiz_id
 		), ARRAY_A );
 
@@ -1267,7 +1389,10 @@ class DominoForm_Rest_Quiz {
 		$rank = 1;
 		foreach ( $results as $r ) {
 			$part = json_decode( $r['participant_data'], true );
-			$display_name = ! empty( $part['name'] ) ? $part['name'] : ( $r['user_id'] ? get_userdata( $r['user_id'] )->display_name : 'Anonymous Candidate' );
+			$display_name = ! empty( $part['name'] ) ? $part['name'] : self::user_field( $r['user_id'], 'display_name' );
+			if ( $display_name === '' ) {
+				$display_name = 'Anonymous Candidate';
+			}
 
 			$ranked[] = array(
 				'rank'               => $rank++,

@@ -77,6 +77,79 @@ class DominoForm_Rest_Forms {
 		return current_user_can( 'manage_options' );
 	}
 
+	/**
+	 * Determines whether the current visitor may see the raw (unfiltered) form schema.
+	 *
+	 * Falls back to validating the logged-in auth cookie because public REST requests
+	 * made without a nonce are treated as anonymous by WordPress core.
+	 *
+	 * @param int $post_id Form post ID.
+	 * @return bool
+	 */
+	private function current_user_can_edit_form( $post_id ) {
+		if ( current_user_can( 'edit_post', $post_id ) || current_user_can( 'manage_options' ) ) {
+			return true;
+		}
+		$cookie_user_id = wp_validate_auth_cookie( '', 'logged_in' );
+		return $cookie_user_id && ( user_can( $cookie_user_id, 'edit_post', $post_id ) || user_can( $cookie_user_id, 'manage_options' ) );
+	}
+
+	/**
+	 * Removes private data from a schema before it is served to public visitors.
+	 *
+	 * Strips quiz answer keys/explanations (scoring happens server-side, so the
+	 * participant never needs them) and admin-only settings such as notification
+	 * recipients, webhook URLs and quiz access passwords.
+	 *
+	 * @param array $schema Full form schema.
+	 * @return array Public-safe schema.
+	 */
+	public static function sanitize_schema_for_public( $schema ) {
+		if ( ! is_array( $schema ) ) {
+			return array();
+		}
+
+		$private_question_keys = array( 'correct_answers', 'correct_answer', 'correctAnswer', 'correctAnswers', 'acceptedAnswers', 'explanation' );
+		foreach ( array( 'questions', 'fields' ) as $list_key ) {
+			if ( empty( $schema[ $list_key ] ) || ! is_array( $schema[ $list_key ] ) ) {
+				continue;
+			}
+			// Answer keys only matter for quizzes; leave survey/contact field configs intact.
+			if ( 'fields' === $list_key && ( ! isset( $schema['type'] ) || 'quiz' !== $schema['type'] ) ) {
+				continue;
+			}
+			foreach ( $schema[ $list_key ] as $idx => $question ) {
+				if ( ! is_array( $question ) ) {
+					continue;
+				}
+				foreach ( $private_question_keys as $pk ) {
+					unset( $schema[ $list_key ][ $idx ][ $pk ] );
+				}
+				if ( ! empty( $question['options'] ) && is_array( $question['options'] ) ) {
+					foreach ( $question['options'] as $o_idx => $opt ) {
+						if ( is_array( $opt ) ) {
+							unset( $schema[ $list_key ][ $idx ]['options'][ $o_idx ]['is_correct'], $schema[ $list_key ][ $idx ]['options'][ $o_idx ]['isCorrect'] );
+						}
+					}
+				}
+			}
+		}
+
+		$private_setting_keys = array(
+			'quizPassword', 'emailTo', 'emailCc', 'emailBcc', 'emailReplyTo', 'emailTemplate',
+			'webhookUrl', 'autoReplyBody', 'autoReplySubject',
+		);
+		foreach ( array( 'settings', 'quiz_settings' ) as $settings_key ) {
+			if ( ! empty( $schema[ $settings_key ] ) && is_array( $schema[ $settings_key ] ) ) {
+				foreach ( $private_setting_keys as $sk ) {
+					unset( $schema[ $settings_key ][ $sk ] );
+				}
+			}
+		}
+
+		return $schema;
+	}
+
 	public function get_forms( $request ) {
 		global $wpdb;
 		$entries_table = $wpdb->prefix . 'dominoform_entries';
@@ -151,17 +224,11 @@ class DominoForm_Rest_Forms {
 			return new WP_Error( 'not_found', 'Form not found', array( 'status' => 404 ) );
 		}
 
-		if ( $post->post_status === 'draft' ) {
-			$can_edit = current_user_can( 'edit_post', $post->ID ) || current_user_can( 'manage_options' );
-			if ( ! $can_edit ) {
-				$cookie_user_id = wp_validate_auth_cookie( '', 'logged_in' );
-				if ( $cookie_user_id && ( user_can( $cookie_user_id, 'edit_post', $post->ID ) || user_can( $cookie_user_id, 'manage_options' ) ) ) {
-					$can_edit = true;
-				}
-			}
-			if ( ! $can_edit ) {
-				return new WP_Error( 'unpublished', 'This assessment is currently unpublished (draft mode).', array( 'status' => 403 ) );
-			}
+		$can_edit = $this->current_user_can_edit_form( $post->ID );
+
+		// Any non-published status (draft, pending, private, trash) is hidden from the public.
+		if ( $post->post_status !== 'publish' && ! $can_edit ) {
+			return new WP_Error( 'unpublished', 'This assessment is currently unpublished (draft mode).', array( 'status' => 403 ) );
 		}
 
 		$settings = get_option('dominoform_global_settings', array());
@@ -178,13 +245,19 @@ class DominoForm_Rest_Forms {
 		} else {
 			$schema = $schema_json;
 		}
+		$schema = is_array( $schema ) ? $schema : array();
+
+		// Public visitors must never receive answer keys or admin-only settings.
+		if ( ! $can_edit ) {
+			$schema = self::sanitize_schema_for_public( $schema );
+		}
 
 		return rest_ensure_response( array(
 			'id'             => $post->ID,
 			'title'          => $post->post_title,
 			'status'         => $post->post_status,
 			'slug'           => $post->post_name,
-			'schema'         => is_array($schema) ? $schema : array(),
+			'schema'         => $schema,
 			'survey_url'     => home_url( '/' . $survey_slug . '/' . $post->post_name . '/' ),
 			'quiz_url'       => home_url( '/' . $quiz_slug . '/' . $post->post_name . '/' ),
 			'poll_url'       => home_url( '/' . $poll_slug . '/' . $post->post_name . '/' ),
@@ -202,6 +275,16 @@ class DominoForm_Rest_Forms {
 		$status = $request->get_param( 'status' );
 		$slug   = $request->get_param( 'slug' );
 
+
+		// Only allow updating existing DominoForm posts; otherwise an arbitrary post/page ID
+		// would silently be converted into a 'dominoform' post by wp_update_post().
+		if ( $id ) {
+			$id = intval( $id );
+			$existing = get_post( $id );
+			if ( ! $existing || $existing->post_type !== 'dominoform' ) {
+				return new WP_Error( 'not_found', 'Form not found', array( 'status' => 404 ) );
+			}
+		}
 
 		$post_data = array(
 			'post_type' => 'dominoform',
@@ -240,7 +323,9 @@ class DominoForm_Rest_Forms {
 			if ( ! is_array( $schema_to_save ) ) {
 				$schema_to_save = $schema;
 			}
-			update_post_meta( $post_id, '_dominoform_schema', wp_json_encode( $schema_to_save, JSON_UNESCAPED_UNICODE ) );
+			// wp_slash() is required: update_post_meta() unslashes its value, which would strip
+			// JSON escapes (\" and \n) and corrupt any schema containing quotes or newlines.
+			update_post_meta( $post_id, '_dominoform_schema', wp_slash( wp_json_encode( $schema_to_save, JSON_UNESCAPED_UNICODE ) ) );
 		}
 
 		$settings = get_option('dominoform_global_settings', array());
@@ -343,7 +428,7 @@ class DominoForm_Rest_Forms {
 				}
 				$schema_json = wp_json_encode( $schema, JSON_UNESCAPED_UNICODE );
 			}
-			update_post_meta( $new_post_id, '_dominoform_schema', $schema_json );
+			update_post_meta( $new_post_id, '_dominoform_schema', wp_slash( $schema_json ) );
 		}
 
 		$updated = get_post( $new_post_id );
@@ -364,9 +449,14 @@ class DominoForm_Rest_Forms {
 		$id = $request->get_param( 'id' );
 		$entries_table = $wpdb->prefix . 'dominoform_entries';
 
+		// Entries are stamped with current_time('mysql') (site-local time), so compare against
+		// site-local time instead of MySQL's NOW()/CURDATE(), which use the DB server's timezone.
+		$wp_now   = current_time( 'mysql' );
+		$wp_today = current_time( 'Y-m-d' );
+
 		$total = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $entries_table WHERE form_id = %d", $id ) );
-		$today = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $entries_table WHERE form_id = %d AND DATE(created_at) = CURDATE()", $id ) );
-		$week  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $entries_table WHERE form_id = %d AND created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)", $id ) );
+		$today = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $entries_table WHERE form_id = %d AND DATE(created_at) = '{$wp_today}'", $id ) );
+		$week  = (int) $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(*) FROM $entries_table WHERE form_id = %d AND created_at >= DATE_SUB('{$wp_now}', INTERVAL 7 DAY)", $id ) );
 		$views = (int) get_post_meta( $id, '_dominoform_views_count', true );
 		$conv  = $views > 0 ? round( ( $total / $views ) * 100, 1 ) : 0;
 
@@ -387,6 +477,11 @@ class DominoForm_Rest_Forms {
 		$entries_table  = $wpdb->prefix . 'dominoform_entries';
 		$posts_table    = $wpdb->posts;
 		$postmeta_table = $wpdb->postmeta;
+
+		// Use site-local time consistently (entries and post_date are stored in site-local time).
+		$wp_now    = current_time( 'mysql' );
+		$wp_today  = current_time( 'Y-m-d' );
+		$wp_now_ts = current_time( 'timestamp' );
 
 		// 1. Total Forms
 		$total_forms = (int) $wpdb->get_var(
@@ -426,15 +521,15 @@ class DominoForm_Rest_Forms {
 			"SELECT COUNT(*) FROM {$posts_table} 
 			 WHERE post_type = 'dominoform' 
 			   AND post_status IN ('publish', 'draft') 
-			   AND post_date >= DATE_SUB(NOW(), INTERVAL 7 DAY)"
+			   AND post_date >= DATE_SUB('{$wp_now}', INTERVAL 7 DAY)"
 		);
 
 		$forms_last_week = (int) $wpdb->get_var(
 			"SELECT COUNT(*) FROM {$posts_table} 
 			 WHERE post_type = 'dominoform' 
 			   AND post_status IN ('publish', 'draft') 
-			   AND post_date >= DATE_SUB(NOW(), INTERVAL 14 DAY) 
-			   AND post_date < DATE_SUB(NOW(), INTERVAL 7 DAY)"
+			   AND post_date >= DATE_SUB('{$wp_now}', INTERVAL 14 DAY) 
+			   AND post_date < DATE_SUB('{$wp_now}', INTERVAL 7 DAY)"
 		);
 
 		// 2. Submissions
@@ -443,13 +538,13 @@ class DominoForm_Rest_Forms {
 		);
 
 		$submissions_this_week = (int) $wpdb->get_var(
-			"SELECT COUNT(*) FROM {$entries_table} WHERE created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)"
+			"SELECT COUNT(*) FROM {$entries_table} WHERE created_at >= DATE_SUB('{$wp_now}', INTERVAL 7 DAY)"
 		);
 
 		$submissions_last_week = (int) $wpdb->get_var(
 			"SELECT COUNT(*) FROM {$entries_table} 
-			 WHERE created_at >= DATE_SUB(NOW(), INTERVAL 14 DAY) 
-			   AND created_at < DATE_SUB(NOW(), INTERVAL 7 DAY)"
+			 WHERE created_at >= DATE_SUB('{$wp_now}', INTERVAL 14 DAY) 
+			   AND created_at < DATE_SUB('{$wp_now}', INTERVAL 7 DAY)"
 		);
 
 		if ( $submissions_last_week > 0 ) {
@@ -516,12 +611,12 @@ class DominoForm_Rest_Forms {
 		}
 
 		$submissions_last_30 = (int) $wpdb->get_var(
-			"SELECT COUNT(*) FROM {$entries_table} WHERE created_at >= DATE_SUB(NOW(), INTERVAL 30 DAY)"
+			"SELECT COUNT(*) FROM {$entries_table} WHERE created_at >= DATE_SUB('{$wp_now}', INTERVAL 30 DAY)"
 		);
 		$submissions_prior_30 = (int) $wpdb->get_var(
 			"SELECT COUNT(*) FROM {$entries_table} 
-			 WHERE created_at >= DATE_SUB(NOW(), INTERVAL 60 DAY) 
-			   AND created_at < DATE_SUB(NOW(), INTERVAL 30 DAY)"
+			 WHERE created_at >= DATE_SUB('{$wp_now}', INTERVAL 60 DAY) 
+			   AND created_at < DATE_SUB('{$wp_now}', INTERVAL 30 DAY)"
 		);
 
 		if ( $submissions_prior_30 > 0 ) {
@@ -536,7 +631,7 @@ class DominoForm_Rest_Forms {
 		$raw_daily = $wpdb->get_results(
 			"SELECT DATE(created_at) as entry_date, COUNT(*) as count 
 			 FROM {$entries_table} 
-			 WHERE created_at >= DATE_SUB(CURDATE(), INTERVAL 6 DAY) 
+			 WHERE created_at >= DATE_SUB('{$wp_today}', INTERVAL 6 DAY) 
 			 GROUP BY DATE(created_at)",
 			ARRAY_A
 		);
@@ -549,8 +644,8 @@ class DominoForm_Rest_Forms {
 
 		$chart_data = array();
 		for ( $i = 6; $i >= 0; $i-- ) {
-			$date_str = date( 'Y-m-d', strtotime( "-{$i} days" ) );
-			$day_name = date( 'D', strtotime( "-{$i} days" ) );
+			$date_str = gmdate( 'Y-m-d', $wp_now_ts - ( $i * DAY_IN_SECONDS ) );
+			$day_name = gmdate( 'D', $wp_now_ts - ( $i * DAY_IN_SECONDS ) );
 			$chart_data[] = array(
 				'date'        => $date_str,
 				'name'        => $day_name,
@@ -618,7 +713,7 @@ class DominoForm_Rest_Forms {
 	public function survey_bulk_validate( $request ) {
 		$raw_json = $request->get_param( 'raw_json' );
 		if ( empty( $raw_json ) ) {
-			return new WP_Error( 'empty_input', __( 'Please provide raw JSON text to validate.', 'dominoform' ), array( 'status' => 400 ) );
+			return new WP_Error( 'empty_input', __( 'Please provide raw JSON text to validate.', 'dominoform-form-builder' ), array( 'status' => 400 ) );
 		}
 
 		// Reuse existing JSON cleaner (strips markdown fences, etc.)
@@ -643,7 +738,7 @@ class DominoForm_Rest_Forms {
 
 		$questions = isset( $payload['questions'] ) && is_array( $payload['questions'] ) ? $payload['questions'] : array();
 		if ( empty( $questions ) ) {
-			return new WP_Error( 'no_questions', __( 'No questions found in payload.', 'dominoform' ), array( 'status' => 422 ) );
+			return new WP_Error( 'no_questions', __( 'No questions found in payload.', 'dominoform-form-builder' ), array( 'status' => 422 ) );
 		}
 
 		$ready   = array();
@@ -754,7 +849,7 @@ class DominoForm_Rest_Forms {
 		$make_required = ! empty( $overrides['make_all_required'] );
 
 		if ( ! is_array( $questions ) || empty( $questions ) ) {
-			return new WP_Error( 'empty_questions', __( 'No questions provided for import.', 'dominoform' ), array( 'status' => 400 ) );
+			return new WP_Error( 'empty_questions', __( 'No questions provided for import.', 'dominoform-form-builder' ), array( 'status' => 400 ) );
 		}
 
 		// Load existing survey schema
@@ -809,7 +904,7 @@ class DominoForm_Rest_Forms {
 		}
 
 		if ( $imported_count === 0 ) {
-			return new WP_Error( 'no_imported', __( 'No questions were imported (all may have been duplicates).', 'dominoform' ), array( 'status' => 422 ) );
+			return new WP_Error( 'no_imported', __( 'No questions were imported (all may have been duplicates).', 'dominoform-form-builder' ), array( 'status' => 422 ) );
 		}
 
 		// Merge back into schema and save
@@ -817,7 +912,7 @@ class DominoForm_Rest_Forms {
 		$schema['fields'] = $existing_fields;
 
 		if ( $post && $post->post_type === 'dominoform' ) {
-			update_post_meta( $post->ID, '_dominoform_schema', wp_json_encode( $schema, JSON_UNESCAPED_UNICODE ) );
+			update_post_meta( $post->ID, '_dominoform_schema', wp_slash( wp_json_encode( $schema, JSON_UNESCAPED_UNICODE ) ) );
 		}
 
 		return rest_ensure_response( array(
@@ -836,27 +931,29 @@ class DominoForm_Rest_Forms {
 		$survey_id      = intval( $request->get_param( 'survey_id' ) );
 
 		if ( empty( $bulk_import_id ) ) {
-			return new WP_Error( 'missing_id', __( 'Invalid batch import ID.', 'dominoform' ), array( 'status' => 400 ) );
+			return new WP_Error( 'missing_id', __( 'Invalid batch import ID.', 'dominoform-form-builder' ), array( 'status' => 400 ) );
 		}
 
 		$post = $survey_id > 0 ? get_post( $survey_id ) : null;
 		if ( ! $post || $post->post_type !== 'dominoform' ) {
-			return new WP_Error( 'not_found', __( 'Survey not found.', 'dominoform' ), array( 'status' => 404 ) );
+			return new WP_Error( 'not_found', __( 'Survey not found.', 'dominoform-form-builder' ), array( 'status' => 404 ) );
 		}
 
 		$schema_json = get_post_meta( $post->ID, '_dominoform_schema', true );
 		$schema = ! empty( $schema_json ) ? ( is_string( $schema_json ) ? json_decode( $schema_json, true ) : $schema_json ) : array();
 		if ( ! is_array( $schema ) ) $schema = array();
 
-		$original_count = isset( $schema['fields'] ) ? count( $schema['fields'] ) : 0;
-		if ( isset( $schema['fields'] ) && is_array( $schema['fields'] ) ) {
-			$schema['fields'] = array_values( array_filter( $schema['fields'], function( $f ) use ( $bulk_import_id ) {
-				return ! isset( $f['_bulk_import_id'] ) || $f['_bulk_import_id'] !== $bulk_import_id;
-			} ) );
+		// Guard against schemas without a fields array (count(null) is a TypeError on PHP 8).
+		if ( ! isset( $schema['fields'] ) || ! is_array( $schema['fields'] ) ) {
+			$schema['fields'] = array();
 		}
+		$original_count = count( $schema['fields'] );
+		$schema['fields'] = array_values( array_filter( $schema['fields'], function( $f ) use ( $bulk_import_id ) {
+			return ! isset( $f['_bulk_import_id'] ) || $f['_bulk_import_id'] !== $bulk_import_id;
+		} ) );
 
 		$removed_count = $original_count - count( $schema['fields'] );
-		update_post_meta( $post->ID, '_dominoform_schema', wp_json_encode( $schema, JSON_UNESCAPED_UNICODE ) );
+		update_post_meta( $post->ID, '_dominoform_schema', wp_slash( wp_json_encode( $schema, JSON_UNESCAPED_UNICODE ) ) );
 
 		return rest_ensure_response( array(
 			'success'       => true,

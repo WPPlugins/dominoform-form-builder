@@ -24,7 +24,8 @@ class DominoForm_Frontend_Survey {
 			return '<!-- DominoForm: Survey not found -->';
 		}
 
-		if ( $post->post_status === 'draft' ) {
+		// Treat every non-published status (draft, pending, private, trash) as unpublished.
+		if ( $post->post_status !== 'publish' ) {
 			if ( current_user_can( 'edit_post', $form_id ) ) {
 				return '<div style="padding: 16px 20px; border: 1px dashed #f59e0b; border-radius: 12px; background: #fef3c7; color: #92400e; font-size: 13px; text-align: center; margin: 16px 0;"><strong>🔒 Survey in Draft Mode:</strong> Shortcode embedding and public submissions are disabled until this survey is published. Please use the <strong>Preview</strong> feature inside the Survey Builder to test your survey.</div>';
 			}
@@ -60,7 +61,7 @@ class DominoForm_Frontend_Survey {
 	public function survey_template_redirect() {
 		$view = get_query_var( 'dominoform_view' );
 		if ( empty( $view ) && isset( $_GET['dominoform_view'] ) ) {
-			$view = sanitize_text_field( $_GET['dominoform_view'] );
+			$view = sanitize_text_field( wp_unslash( $_GET['dominoform_view'] ) );
 		}
 
 		if ( $view !== 'survey' ) return;
@@ -124,7 +125,8 @@ class DominoForm_Frontend_Survey {
 			wp_die( 'Survey not found' );
 		}
 
-		if ( $post->post_status === 'draft' ) {
+		// Treat every non-published status (draft, pending, private, trash) as unpublished.
+		if ( $post->post_status !== 'publish' ) {
 			$builder_url = admin_url( 'admin.php?page=dominoform_survey#/builder/' . $form_id );
 			$is_editor   = current_user_can( 'edit_post', $form_id );
 			?>

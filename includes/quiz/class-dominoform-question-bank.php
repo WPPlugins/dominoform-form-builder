@@ -174,6 +174,11 @@ class DominoForm_Question_Bank {
 			: ( isset( $quiz_schema['settings'] ) && is_array( $quiz_schema['settings'] ) ? $quiz_schema['settings'] : array() );
 		$random_pools     = isset( $settings['randomPools'] ) && is_array( $settings['randomPools'] ) ? $settings['randomPools'] : array();
 
+		// Bank question IDs already in the attempt. Random pools exclude these so the same
+		// question can't appear twice (duplicate IDs would collide in the answers map and
+		// double-count in scoring).
+		$used_bank_ids = array();
+
 		// 1. Process explicit questions in quiz definition
 		foreach ( $questions_config as $q ) {
 			// If it's a reference to bank question
@@ -184,6 +189,7 @@ class DominoForm_Question_Bank {
 					if ( isset( $q['points'] ) ) $bank_q['points'] = floatval( $q['points'] );
 					if ( isset( $q['negative_points'] ) ) $bank_q['negative_points'] = floatval( $q['negative_points'] );
 					$compiled[] = $bank_q;
+					$used_bank_ids[] = intval( $bank_q['id'] );
 					continue;
 				}
 			}
@@ -214,12 +220,18 @@ class DominoForm_Question_Bank {
 					$params[] = $diff;
 				}
 
+				if ( ! empty( $used_bank_ids ) ) {
+					$where[] = 'id NOT IN (' . implode( ',', array_fill( 0, count( $used_bank_ids ), '%d' ) ) . ')';
+					$params  = array_merge( $params, $used_bank_ids );
+				}
+
 				$where_sql = implode( ' AND ', $where );
 				$pool_q_sql = "SELECT * FROM $table WHERE $where_sql ORDER BY RAND() LIMIT %d";
 				$params[] = $count;
 
 				$pool_results = $wpdb->get_results( $wpdb->prepare( $pool_q_sql, $params ), ARRAY_A );
 				foreach ( $pool_results as $row ) {
+					$used_bank_ids[] = intval( $row['id'] );
 					$row['options']         = ! empty( $row['options'] ) ? json_decode( $row['options'], true ) : array();
 					$row['correct_answers'] = ! empty( $row['correct_answers'] ) ? json_decode( $row['correct_answers'], true ) : array();
 					$row['points']          = floatval( $row['points'] );
@@ -246,6 +258,7 @@ class DominoForm_Question_Bank {
 				}
 			}
 		}
+		unset( $q_item ); // Break the by-reference loop variable before returning the array.
 
 		return $compiled;
 	}
@@ -257,8 +270,18 @@ class DominoForm_Question_Bank {
 		$sanitized = array();
 		foreach ( $questions_snapshot as $q ) {
 			$clean = $q;
-			unset( $clean['correct_answers'] );
-			unset( $clean['explanation'] );
+			// Strip every answer-key variant (bank rows use correct_answers; schema-embedded or
+			// imported questions may carry other spellings or per-option is_correct flags).
+			foreach ( array( 'correct_answers', 'correct_answer', 'correctAnswer', 'correctAnswers', 'acceptedAnswers', 'explanation' ) as $private_key ) {
+				unset( $clean[ $private_key ] );
+			}
+			if ( ! empty( $clean['options'] ) && is_array( $clean['options'] ) ) {
+				foreach ( $clean['options'] as $o_idx => $opt ) {
+					if ( is_array( $opt ) ) {
+						unset( $clean['options'][ $o_idx ]['is_correct'], $clean['options'][ $o_idx ]['isCorrect'] );
+					}
+				}
+			}
 			$sanitized[] = $clean;
 		}
 		return $sanitized;
