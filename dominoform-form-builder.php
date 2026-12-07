@@ -3,7 +3,7 @@
  * Plugin Name:       DominoForm - Form Builder
  * Plugin URI:        https://dominopress.com/plugin/dominoform-form-builder/
  * Description:       A professional form builder for WordPress built with React and Chakra UI.
- * Version:           1.3.2
+ * Version:           1.3.3
  * Author:            DominoPress
  * Author URI:        https://dominopress.com
  * License:           GPL-2.0+
@@ -16,7 +16,7 @@ if ( ! defined( 'WPINC' ) ) {
 	die;
 }
 
-define( 'DOMINOFORM_VERSION', '1.3.2' );
+define( 'DOMINOFORM_VERSION', '1.3.3' );
 define( 'DOMINOFORM_PATH', plugin_dir_path( __FILE__ ) );
 define( 'DOMINOFORM_URL', plugin_dir_url( __FILE__ ) );
 define( 'DOMINOFORM_BASENAME', plugin_basename( __FILE__ ) );

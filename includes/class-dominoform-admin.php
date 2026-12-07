@@ -19,7 +19,33 @@ class DominoForm_Admin {
 	}
 
 	/**
-	 * Add custom action links on plugins.php (Settings & Upgrade to Pro button for free users).
+	 * Check whether the DominoForm Pro campaign is currently active (until 2027).
+	 *
+	 * @return bool
+	 */
+	private function is_campaign_active() {
+		return current_time( 'Y-m-d H:i:s' ) < '2027-01-01 00:00:00';
+	}
+
+	/**
+	 * Build the DominoForm Pro URL with the current site passed as `ref`.
+	 *
+	 * @return string
+	 */
+	private function get_pro_upgrade_url() {
+		$base_url = 'https://dominopress.com/plugin/dominoform-form-builder';
+		$site_ref = preg_replace( '#^https?://#i', '', untrailingslashit( home_url() ) );
+		$site_ref = ltrim( (string) $site_ref, ':/' );
+
+		if ( empty( $site_ref ) ) {
+			return $base_url;
+		}
+
+		return add_query_arg( 'ref', $site_ref, $base_url );
+	}
+
+	/**
+	 * Add custom action links on plugins.php (Settings & Upgrade/Campaign button for free users).
 	 *
 	 * @param array $links Current plugin action links.
 	 * @return array
@@ -36,13 +62,18 @@ class DominoForm_Admin {
 		$links = array_merge( $custom, (array) $links );
 
 		if ( class_exists( 'DominoForm_License' ) && ! DominoForm_License::is_pro() ) {
+			$campaign_active = $this->is_campaign_active();
+			$cta_label       = $campaign_active
+				? '<span style="font-size: 11px; line-height: 1;">🔥</span> ' . esc_html__( 'Claim 50% OFF', 'dominoform-form-builder' )
+				: '<span style="font-size: 11px; line-height: 1;">⚡</span> ' . esc_html__( 'Upgrade to Pro', 'dominoform-form-builder' );
+
 			$upgrade_btn = sprintf(
 				'<a href="%1$s" target="_blank" rel="noopener noreferrer" class="dominoform-upgrade-pro-btn" style="%2$s" onmouseover="%3$s" onmouseout="%4$s">%5$s</a>',
-				esc_url( 'https://dominopress.com/plugin/dominoform-form-builder/' ),
+				esc_url( $this->get_pro_upgrade_url() ),
 				'background: linear-gradient(135deg, #f59e0b 0%, #ea580c 100%); color: #ffffff !important; font-weight: 700; padding: 2px 8px; border-radius: 4px; text-decoration: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11px; vertical-align: middle; box-shadow: 0 1px 2px rgba(234, 88, 12, 0.25); line-height: 1.4;',
 				'this.style.background=\'linear-gradient(135deg, #d97706 0%, #c2410c 100%)\'; this.style.boxShadow=\'0 2px 4px rgba(234, 88, 12, 0.35)\';',
 				'this.style.background=\'linear-gradient(135deg, #f59e0b 0%, #ea580c 100%)\'; this.style.boxShadow=\'0 1px 2px rgba(234, 88, 12, 0.25)\';',
-				'<span style="font-size: 11px; line-height: 1;">⚡</span> ' . esc_html__( 'Upgrade to Pro', 'dominoform-form-builder' )
+				$cta_label
 			);
 
 			if ( isset( $links['deactivate'] ) ) {
@@ -203,11 +234,12 @@ class DominoForm_Admin {
 			);
 
 			wp_localize_script( 'dominoform-admin', 'dominoFormData', array(
-				'rootUrl'     => home_url(),
-				'apiUrl'      => rest_url( 'dominoform/v1/' ),
-				'nonce'       => wp_create_nonce( 'wp_rest' ),
-				'currentPage' => isset($_GET['page']) ? sanitize_text_field(wp_unslash($_GET['page'])) : 'dominoform',
-				'isPro'       => DominoForm_License::is_pro(),
+				'rootUrl'            => home_url(),
+				'apiUrl'             => rest_url( 'dominoform/v1/' ),
+				'nonce'              => wp_create_nonce( 'wp_rest' ),
+				'currentPage'        => isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : 'dominoform',
+				'isPro'              => DominoForm_License::is_pro(),
+				'showCampaignBanner' => ! DominoForm_License::is_pro() && $this->is_campaign_active(),
 			) );
 
 			echo '<style>

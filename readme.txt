@@ -4,7 +4,7 @@ Tags: form builder, survey, quiz, poll, contact form
 Requires at least: 5.8
 Tested up to: 7.1
 Requires PHP: 7.4
-Stable tag: 1.3.2
+Stable tag: 1.3.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -309,6 +309,11 @@ All form structures, questions, demographic settings, and respondent submissions
 ---
 
 == Changelog ==
+
+= 1.3.3 =
+* **New:** Added a DominoForm Pro campaign banner across plugin admin pages with yearly and lifetime discount offers and site referral tracking.
+* **Tweak:** Replaced the Plugins screen "Upgrade to Pro" action link with "Claim 50% OFF" during the active campaign window.
+* **Fix:** Removed the duplicate "Draft" status badge from the Access & Links column in the Quizzes and Surveys tables.
 
 = 1.3.2 =
 * **New:** Redesigned admin screens for Contact Forms, Surveys, Quizzes, Polls and the Dashboard: compact headers, at-a-glance stats, pill tabs and a unified search and status filter.
