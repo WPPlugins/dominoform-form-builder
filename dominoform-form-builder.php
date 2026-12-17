@@ -2,8 +2,8 @@
 /**
  * Plugin Name:       DominoForm - Form Builder
  * Plugin URI:        https://dominopress.com/plugin/dominoform-form-builder/
- * Description:       A professional form builder for WordPress built with React and Chakra UI.
- * Version:           1.3.3
+ * Description:       All-in-one form builder for WordPress: contact forms, surveys, live polls and timed quizzes/exams with grading, analytics and CSV export.
+ * Version:           1.3.4
  * Author:            DominoPress
  * Author URI:        https://dominopress.com
  * License:           GPL-2.0+
@@ -16,7 +16,7 @@ if ( ! defined( 'WPINC' ) ) {
 	die;
 }
 
-define( 'DOMINOFORM_VERSION', '1.3.3' );
+define( 'DOMINOFORM_VERSION', '1.3.4' );
 define( 'DOMINOFORM_PATH', plugin_dir_path( __FILE__ ) );
 define( 'DOMINOFORM_URL', plugin_dir_url( __FILE__ ) );
 define( 'DOMINOFORM_BASENAME', plugin_basename( __FILE__ ) );
@@ -24,6 +24,7 @@ define( 'DOMINOFORM_BASENAME', plugin_basename( __FILE__ ) );
 // Load Dependencies
 require_once DOMINOFORM_PATH . 'includes/class-dominoform-license.php';
 require_once DOMINOFORM_PATH . 'includes/class-dominoform-db.php';
+require_once DOMINOFORM_PATH . 'includes/class-dominoform-global-settings.php';
 require_once DOMINOFORM_PATH . 'includes/class-dominoform-cpt.php';
 require_once DOMINOFORM_PATH . 'includes/class-dominoform-admin.php';
 require_once DOMINOFORM_PATH . 'includes/frontend/class-dominoform-frontend-contact.php';
@@ -33,6 +34,8 @@ require_once DOMINOFORM_PATH . 'includes/frontend/class-dominoform-frontend-quiz
 require_once DOMINOFORM_PATH . 'includes/quiz/class-dominoform-quiz-scoring.php';
 require_once DOMINOFORM_PATH . 'includes/quiz/class-dominoform-question-bank.php';
 require_once DOMINOFORM_PATH . 'includes/quiz/class-dominoform-bulk-importer.php';
+require_once DOMINOFORM_PATH . 'includes/certificate/class-dominoform-certificate-pdf.php';
+require_once DOMINOFORM_PATH . 'includes/certificate/class-dominoform-certificate.php';
 require_once DOMINOFORM_PATH . 'includes/api/class-dominoform-rest-forms.php';
 require_once DOMINOFORM_PATH . 'includes/api/class-dominoform-rest-entries.php';
 require_once DOMINOFORM_PATH . 'includes/api/class-dominoform-rest-settings.php';
@@ -43,6 +46,9 @@ class DominoForm_Plugin {
 	public function __construct() {
 		$this->fix_rest_route_query();
 		register_activation_hook( __FILE__, array( 'DominoForm_DB', 'activate' ) );
+		register_deactivation_hook( __FILE__, function () {
+			wp_clear_scheduled_hook( DominoForm_Global_Settings::PURGE_HOOK );
+		} );
 		
 		add_action( 'plugins_loaded', array( $this, 'load_textdomain' ) );
 		add_action( 'plugins_loaded', array( 'DominoForm_DB', 'init' ) );
@@ -66,6 +72,9 @@ class DominoForm_Plugin {
 
 		$frontend_quiz = new DominoForm_Frontend_Quiz();
 		$frontend_quiz->init();
+
+		DominoForm_Certificate::init();
+		DominoForm_Global_Settings::init();
 	}
 
 	public function load_textdomain() {

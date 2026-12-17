@@ -2,9 +2,9 @@
 Contributors: dominopress
 Tags: form builder, survey, quiz, poll, contact form
 Requires at least: 5.8
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 1.3.3
+Stable tag: 1.3.4
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -45,6 +45,10 @@ Whether you need a sleek lead-generation contact form, an enterprise-grade Net P
 ### 1. 📋 Professional Survey Builder & Feedback Engine
 Create beautiful, conversational, multi-step customer satisfaction surveys, market research questionnaires, and employee feedback forms.
 
+**Video Tutorial: How to Create a Survey or Questionnaire Form in WordPress**
+
+https://www.youtube.com/watch?v=kC-2bFPfKOA
+
 * **Two-Part Survey Architecture:**
   * **Part 1: Participant Demographics (Pre-Survey Info):** Collect respondent background details (Full Name, Email, Age Group, Occupation, Education, Marital Status, Gender, or custom fields) on a dedicated welcome screen before survey questions begin.
   * **Part 2: Actual Survey Questions:** The core questionnaire workspace with reordering, templates, and pagination controls.
@@ -63,6 +67,10 @@ Create beautiful, conversational, multi-step customer satisfaction surveys, mark
 
 ### 2. 🧠 Timed Quiz, MCQ & Examination Suite
 Build online tests, certifications, student assessments, employee training quizzes, and competitive exams.
+
+**Video Tutorial: How to Create a Quiz in WordPress (Step-by-Step MCQ Tutorial)**
+
+https://www.youtube.com/watch?v=FmpbLXCb9z4
 
 * **Pre-Exam Candidate Demographics:**
   * Collect essential student background information prior to starting the test: Full Name, Email Address, Phone Number, Student ID / Roll No., Class / Grade (Grade 6-12, Higher Ed), Section / Stream, School / College / University, Department / Major, and Semester / Year.
@@ -106,6 +114,10 @@ Never manually type questions one-by-one again! DominoForm includes an industry-
 
 ### 4. 🗳️ Interactive Live Voting Polls & Debates
 Engage your website visitors, gather instant opinions, and drive social interaction with interactive voting widgets.
+
+**Video Tutorial: How to Add a Poll to WordPress Website Easily**
+
+https://www.youtube.com/watch?v=2yB0A--K4_8
 
 * **Multiple Poll Formats:** Single-choice voting, multi-choice polls, versus debates, and visual image card contests.
 * **Automated Scheduling (Start & End Dates):** Schedule polls to open and close automatically at specified dates and times. Displays dynamic "Upcoming / Not Started" and "Expired / Closed" notices.
@@ -309,6 +321,28 @@ All form structures, questions, demographic settings, and respondent submissions
 ---
 
 == Changelog ==
+
+= 1.3.4 =
+* **New:** Course Completion Certificate for passed quizzes (Pro). Candidates who pass get a View Certificate button on the result screen, an email with the PDF attached and a printable certificate page behind a private link. Manually graded attempts get it once graded, and admins see a certificate link on each passing row in Results.
+* **New:** Global Settings now take effect across the plugin: spam protection (reCAPTCHA v2/v3 and Cloudflare Turnstile, checked on the server), honeypot toggle, blocked IPs and email domains, IP logging, data retention clean-up, upload limits, email branding, sender name and plain-text emails, poll results visibility and animation, and the frontend CSS switch.
+* **New:** New quizzes, surveys and polls start with the defaults set in Global Settings, including the new "Certificate on New Quizzes" option.
+* **New:** Survey auto-advance for one-question pages with a single-choice answer.
+* **New:** "One Vote per Browser and IP Address" poll restriction, which runs both checks.
+* **Fix:** Quiz Review & Grade screen no longer crashes, and a failed load is handled.
+* **Fix:** Quiz PASS/FAIL could show PASS wrongly; attempts waiting for manual grading now show PENDING in Results.
+* **Fix:** Quiz Results show the name and email the candidate entered, not the logged-in WordPress account.
+* **Fix:** Strict Exam preset now requires logged-in users, and the server enforces who can take the quiz.
+* **Fix:** Exam start screen, timer, passing score and negative marking now follow the quiz settings; the timer running out no longer crashes the exam and auto-save works.
+* **Fix:** Quiz preview scorecard now matches the real result, including the passing rule and penalty total.
+* **Fix:** AI Bulk Insert shows Ready and Review counts separately, and the "(N free left)" hint is hidden on Pro.
+* **Fix:** Surveys with required questions hidden by conditional rules can now be submitted.
+* **Fix:** Survey question editor tabs no longer shift for question types without choices.
+* **Fix:** Poll editor preview shows a sample result and says no vote was saved.
+* **Fix:** Private poll results are no longer returned after a vote.
+* **Fix:** Share and copy links use the base URL slugs set in Settings.
+* **Fix:** Email-restricted polls match the address exactly and ignore letter case.
+* **Fix:** Reset Votes only works on polls.
+* **Fix:** Poll list shows the real created date.
 
 = 1.3.3 =
 * **New:** Added a DominoForm Pro campaign banner across plugin admin pages with yearly and lifetime discount offers and site referral tracking.

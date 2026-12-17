@@ -287,7 +287,9 @@ class DominoForm_Rest_Quiz {
 
 		// 2. Access Control / Roles / Login Check
 		$user_id = get_current_user_id();
-		if ( ! empty( $settings['requireLogin'] ) && ! is_user_logged_in() ) {
+		$who_can_take   = isset( $settings['whoCanTake'] ) ? $settings['whoCanTake'] : ( isset( $settings['who_can_take'] ) ? $settings['who_can_take'] : '' );
+		$login_required = ! empty( $settings['requireLogin'] ) || 'logged_in' === $who_can_take;
+		if ( $login_required && ! is_user_logged_in() ) {
 			return new WP_Error( 'login_required', 'You must log in to access this quiz.', array( 'status' => 401 ) );
 		}
 		if ( is_user_logged_in() && ! empty( $settings['allowedRoles'] ) && is_array( $settings['allowedRoles'] ) ) {
@@ -676,6 +678,9 @@ class DominoForm_Rest_Quiz {
 		// Email Dispatch
 		$this->send_quiz_notification_emails( $quiz_id, $schema, $row, $score_report );
 
+		// Course Completion Certificate (only when switched on and the attempt passed).
+		DominoForm_Certificate::maybe_issue( $row['id'] );
+
 		return $wpdb->get_row( $wpdb->prepare( "SELECT * FROM $table WHERE id = %d", $row['id'] ), ARRAY_A );
 	}
 
@@ -740,7 +745,7 @@ class DominoForm_Rest_Quiz {
 			$admin_to = ! empty( $settings['emailTo'] ) ? sanitize_email( $settings['emailTo'] ) : get_option( 'admin_email' );
 
 			$admin_headers = array(
-				'From: ' . $site_name . ' <' . $from_email . '>',
+				'From: ' . DominoForm_Global_Settings::default_from_name() . ' <' . $from_email . '>',
 				'Content-Type: text/html; charset=UTF-8',
 			);
 			if ( ! empty( $part_email ) ) {
@@ -792,6 +797,7 @@ class DominoForm_Rest_Quiz {
 			$admin_body .= "</div></body></html>";
 
 			try {
+				list( $admin_body, $admin_headers ) = DominoForm_Global_Settings::prepare_email( $admin_body, $admin_headers );
 				wp_mail( $admin_to, $admin_subject, $admin_body, $admin_headers );
 			} catch ( Exception $e ) {
 				// Local server protection
@@ -802,7 +808,7 @@ class DominoForm_Rest_Quiz {
 		$cand_notify_enabled = ! isset( $settings['notifyParticipant'] ) || filter_var( $settings['notifyParticipant'], FILTER_VALIDATE_BOOLEAN );
 		if ( $cand_notify_enabled && ! empty( $part_email ) ) {
 			$cand_headers = array(
-				'From: ' . $site_name . ' <' . $from_email . '>',
+				'From: ' . DominoForm_Global_Settings::default_from_name() . ' <' . $from_email . '>',
 				'Content-Type: text/html; charset=UTF-8',
 			);
 
@@ -848,6 +854,7 @@ class DominoForm_Rest_Quiz {
 			$cand_body .= "</div></body></html>";
 
 			try {
+				list( $cand_body, $cand_headers ) = DominoForm_Global_Settings::prepare_email( $cand_body, $cand_headers );
 				wp_mail( $part_email, $cand_subject, $cand_body, $cand_headers );
 			} catch ( Exception $e ) {
 				// Local server protection
@@ -872,6 +879,7 @@ class DominoForm_Rest_Quiz {
 				unset( $d['correct_reference'] );
 				unset( $d['explanation'] );
 			}
+			unset( $d );
 		}
 
 		$earned = floatval( $attempt_row['earned_points'] );
@@ -879,6 +887,24 @@ class DominoForm_Rest_Quiz {
 		$pct    = floatval( $attempt_row['percentage'] );
 		$passed = (bool) $attempt_row['is_passed'];
 		$counts = isset( $score_data['counts'] ) ? $score_data['counts'] : array();
+
+		// Sum of marks taken off for wrong or skipped answers (the scorecard always showed 0,
+		// because the scorer never wrote the old 'negative_points' key).
+		$negative_total = 0.0;
+		foreach ( $details as $d_item ) {
+			$pts = isset( $d_item['awarded_points'] ) ? floatval( $d_item['awarded_points'] ) : 0.0;
+			if ( $pts < 0 ) {
+				$negative_total += abs( $pts );
+			}
+		}
+		$negative_total = round( $negative_total, 2 );
+
+		// The passing rule as the candidate should read it (the scorecard showed "Target:" blank).
+		if ( isset( $settings['passCriteria'] ) && $settings['passCriteria'] === 'marks' ) {
+			$passing_rule = ( isset( $settings['requiredMarks'] ) ? floatval( $settings['requiredMarks'] ) : 0 ) . ' marks';
+		} else {
+			$passing_rule = ( isset( $settings['passingPercentage'] ) ? floatval( $settings['passingPercentage'] ) : ( isset( $settings['passing_percentage'] ) ? floatval( $settings['passing_percentage'] ) : 60 ) ) . '%';
+		}
 
 		return array(
 			'success'                 => true,
@@ -895,7 +921,8 @@ class DominoForm_Rest_Quiz {
 			'correct_count'           => isset( $counts['correct'] ) ? $counts['correct'] : 0,
 			'incorrect_count'         => isset( $counts['incorrect'] ) ? $counts['incorrect'] : 0,
 			'unanswered_count'        => isset( $counts['unanswered'] ) ? $counts['unanswered'] : 0,
-			'negative_marks_deducted' => isset( $score_data['negative_points'] ) ? $score_data['negative_points'] : 0,
+			'negative_marks_deducted' => $negative_total,
+			'passing_criteria'        => $passing_rule,
 			'requires_manual_grading' => ( $attempt_row['status'] === 'pending_grading' || $attempt_row['manual_grading_status'] === 'pending' ),
 			'time_taken_seconds'      => intval( $attempt_row['time_taken_seconds'] ),
 			'details'                 => array_values( $details ),
@@ -903,6 +930,8 @@ class DominoForm_Rest_Quiz {
 			'passed_message'          => isset( $settings['passedMessage'] ) && ! empty( $settings['passedMessage'] ) ? $settings['passedMessage'] : 'Congratulations! You passed the exam.',
 			'failed_message'          => isset( $settings['failedMessage'] ) && ! empty( $settings['failedMessage'] ) ? $settings['failedMessage'] : 'Unfortunately, you did not achieve the required passing score.',
 			'certificate_enabled'     => ! empty( $settings['enableCertificate'] ) && $passed,
+			'certificate_url'         => DominoForm_Certificate::get_url_if_eligible( $attempt_row ),
+			'certificate_emailed'     => ! empty( $score_data['certificate']['emailed_at'] ),
 		);
 	}
 
@@ -937,20 +966,54 @@ class DominoForm_Rest_Quiz {
 		$results = $wpdb->get_results( $wpdb->prepare( $query, $params ), ARRAY_A );
 
 		foreach ( $results as &$r ) {
-			$r['participant_data'] = json_decode( $r['participant_data'], true );
+			$r['participant_data'] = json_decode( (string) $r['participant_data'], true );
+			if ( ! is_array( $r['participant_data'] ) ) {
+				$r['participant_data'] = array();
+			}
+			self::cast_attempt_row( $r );
 			$post = get_post( $r['quiz_id'] );
 			$r['quiz_title'] = $post ? $post->post_title : 'Archived Quiz';
+			// The name and email the candidate entered win over the logged-in WordPress account:
+			// an admin previewing or testing an exam is logged in, which previously showed the
+			// admin's name on every attempt.
+			$part_name  = ! empty( $r['participant_data']['name'] ) ? $r['participant_data']['name'] : '';
+			$part_email = ! empty( $r['participant_data']['email'] ) ? $r['participant_data']['email'] : '';
+			$r['certificate_url'] = DominoForm_Certificate::get_url_if_eligible( $r );
+			unset( $r['attempt_token'] );
 			if ( $r['user_id'] > 0 ) {
 				$u = get_userdata( $r['user_id'] );
-				$r['user_name'] = $u ? $u->display_name : 'User #' . $r['user_id'];
-				$r['user_email'] = $u ? $u->user_email : '';
+				$r['user_name']  = $part_name !== '' ? $part_name : ( $u ? $u->display_name : 'User #' . $r['user_id'] );
+				$r['user_email'] = $part_email !== '' ? $part_email : ( $u ? $u->user_email : '' );
 			} else {
-				$r['user_name'] = ! empty( $r['participant_data']['name'] ) ? $r['participant_data']['name'] : 'Guest';
-				$r['user_email'] = ! empty( $r['participant_data']['email'] ) ? $r['participant_data']['email'] : '';
+				$r['user_name']  = $part_name !== '' ? $part_name : 'Guest';
+				$r['user_email'] = $part_email;
 			}
 		}
+		unset( $r );
 
 		return rest_ensure_response( $results );
+	}
+
+	/**
+	 * Casts the numeric columns of an attempt row. $wpdb returns every column as a string,
+	 * and "0" is truthy in JavaScript, so failed attempts were shown as PASS in the admin.
+	 *
+	 * @param array $row Attempt row, changed in place.
+	 */
+	private static function cast_attempt_row( &$row ) {
+		foreach ( array( 'id', 'quiz_id', 'user_id', 'time_taken_seconds' ) as $k ) {
+			if ( isset( $row[ $k ] ) ) {
+				$row[ $k ] = intval( $row[ $k ] );
+			}
+		}
+		foreach ( array( 'earned_points', 'max_points', 'percentage' ) as $k ) {
+			if ( isset( $row[ $k ] ) ) {
+				$row[ $k ] = floatval( $row[ $k ] );
+			}
+		}
+		if ( array_key_exists( 'is_passed', $row ) ) {
+			$row['is_passed'] = ! empty( $row['is_passed'] ) && $row['is_passed'] !== '0';
+		}
 	}
 
 	public function get_attempt_detail( $request ) {
@@ -966,9 +1029,11 @@ class DominoForm_Rest_Quiz {
 		$row['questions_snapshot'] = json_decode( $row['questions_snapshot'], true );
 		$row['answers_data']       = json_decode( $row['answers_data'], true );
 		$row['score_data']          = json_decode( $row['score_data'], true );
+		self::cast_attempt_row( $row );
 
 		$post = get_post( $row['quiz_id'] );
 		$row['quiz_title'] = $post ? $post->post_title : 'Archived Quiz';
+		$row['certificate_url'] = DominoForm_Certificate::get_url_if_eligible( $row );
 
 		return rest_ensure_response( $row );
 	}
@@ -1055,6 +1120,9 @@ class DominoForm_Rest_Quiz {
 		// Keep the unified Submissions record in sync with the graded result, otherwise the
 		// Submissions hub and CSV export keep showing the pre-grading score.
 		$this->sync_entry_with_attempt( $row['quiz_id'], $id, $earned, $max_points, $pct, $is_pass );
+
+		// A manually graded attempt that now passes earns its certificate here.
+		DominoForm_Certificate::maybe_issue( $id );
 
 		return rest_ensure_response( array(
 			'success'        => true,

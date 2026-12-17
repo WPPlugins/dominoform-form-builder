@@ -69,7 +69,10 @@ class DominoForm_Rest_Entries {
 	public function submit_entry( $request ) {
 		global $wpdb;
 
-		$ip_address = isset($_SERVER['REMOTE_ADDR']) ? sanitize_text_field(wp_unslash($_SERVER['REMOTE_ADDR'])) : '127.0.0.1';
+		// Real visitor IP (Cloudflare / local reverse proxy aware) so per-IP limits don't lump
+		// every visitor behind a CDN together.
+		$ip_address = DominoForm_Global_Settings::client_ip();
+		$global     = DominoForm_Global_Settings::all();
 		$user_agent = isset($_SERVER['HTTP_USER_AGENT']) ? sanitize_text_field(wp_unslash($_SERVER['HTTP_USER_AGENT'])) : '';
 
 		$form_id = intval( $request->get_param( 'form_id' ) );
@@ -105,7 +108,7 @@ class DominoForm_Rest_Entries {
 
 		// Honeypot check: If filled, silently discard but return success to trap bots
 		$honeypot = $request->get_param( '_honeypot' );
-		if ( ! empty( $honeypot ) ) {
+		if ( ! empty( $honeypot ) && ( ! isset( $global['enableHoneypot'] ) || $global['enableHoneypot'] !== false ) ) {
 			return rest_ensure_response( array(
 				'success' => true,
 				'message' => 'Entry submitted successfully',
@@ -124,6 +127,20 @@ class DominoForm_Rest_Entries {
 		}
 		if ( $form_post->post_status !== 'publish' && ! current_user_can( 'edit_post', $form_id ) ) {
 			return new WP_Error( 'unpublished', 'This form is not currently accepting submissions.', array( 'status' => 403 ) );
+		}
+
+		// Global Settings > Security: blocked IPs / email domains and the reCAPTCHA / Turnstile check.
+		if ( DominoForm_Global_Settings::is_ip_blocked( $ip_address ) ) {
+			return new WP_Error( 'blocked', 'Submissions from your network are not accepted.', array( 'status' => 403 ) );
+		}
+		if ( DominoForm_Global_Settings::has_blocked_email_domain( $data ) ) {
+			return new WP_Error( 'blocked_domain', 'Submissions from this email domain are not accepted. Please use a different email address.', array( 'status' => 403 ) );
+		}
+		if ( ! current_user_can( 'manage_options' ) ) {
+			$captcha_check = DominoForm_Global_Settings::verify_spam_token( $request->get_param( '_captcha_token' ), $ip_address );
+			if ( is_wp_error( $captcha_check ) ) {
+				return $captcha_check;
+			}
 		}
 
 		$schema_json = get_post_meta( $form_id, '_dominoform_schema', true );
@@ -282,7 +299,13 @@ class DominoForm_Rest_Entries {
 			}
 
 			// Duplicate vote prevention
-			$restriction = ! empty( $form_settings['votingRestriction'] ) ? $form_settings['votingRestriction'] : ( ! empty( $form_settings['oneVotePer'] ) ? $form_settings['oneVotePer'] : 'unlimited' );
+			$restriction = ! empty( $form_settings['votingRestriction'] ) ? $form_settings['votingRestriction'] : ( ! empty( $form_settings['oneVotePer'] ) ? $form_settings['oneVotePer'] : '' );
+			if ( $restriction === '' ) {
+				// Poll has no rule of its own: use Global Settings > Polls > Duplicate Voting Restriction.
+				$global_rule = isset( $global['pollVoteRestriction'] ) ? $global['pollVoteRestriction'] : 'ip_and_cookie';
+				$map         = array( 'ip_and_cookie' => 'ip_and_cookie', 'cookie_only' => 'cookie', 'ip_only' => 'ip', 'logged_in' => 'user' );
+				$restriction = isset( $map[ $global_rule ] ) ? $map[ $global_rule ] : 'ip_and_cookie';
+			}
 			$current_user_id = get_current_user_id();
 
 			if ( $restriction === 'user' ) {
@@ -293,7 +316,8 @@ class DominoForm_Rest_Entries {
 				if ( $has_voted > 0 ) {
 					return new WP_Error( 'already_voted', 'You have already voted in this poll.', array( 'status' => 403 ) );
 				}
-			} elseif ( $restriction === 'ip' ) {
+			}
+			if ( $restriction === 'ip' || $restriction === 'ip_and_cookie' ) {
 				$hashed_ip = hash( 'sha256', $ip_address . '_' . wp_salt( 'auth' ) );
 				$ip_key = 'domino_pv_ip_' . $form_id . '_' . substr( $hashed_ip, 0, 24 );
 				if ( get_transient( $ip_key ) ) {
@@ -304,18 +328,24 @@ class DominoForm_Rest_Entries {
 					return new WP_Error( 'already_voted', 'You have already voted in this poll.', array( 'status' => 403 ) );
 				}
 				$post_insert_markers['ip_transient'] = $ip_key;
-			} elseif ( $restriction === 'cookie' ) {
+			}
+			if ( $restriction === 'cookie' || $restriction === 'ip_and_cookie' ) {
 				$cookie_name = 'domino_voted_' . $form_id;
 				if ( ! empty( $_COOKIE[ $cookie_name ] ) ) { // phpcs:ignore WordPress.Security.ValidatedSanitizedInput -- presence check only
 					return new WP_Error( 'already_voted', 'You have already voted in this poll.', array( 'status' => 403 ) );
 				}
 				$post_insert_markers['cookie'] = $cookie_name;
-			} elseif ( $restriction === 'email' ) {
-				$voter_email = ! empty( $data['_voter_email'] ) ? sanitize_email( $data['_voter_email'] ) : '';
+			}
+			if ( $restriction === 'email' ) {
+				$voter_email = ! empty( $data['_voter_email'] ) ? strtolower( sanitize_email( $data['_voter_email'] ) ) : '';
 				if ( empty( $voter_email ) || ! is_email( $voter_email ) ) {
 					return new WP_Error( 'email_required', 'Please enter a valid email address to vote.', array( 'status' => 400 ) );
 				}
-				$voted_with_email = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(id) FROM $table_name WHERE form_id = %d AND entry_data LIKE %s", $form_id, '%' . $wpdb->esc_like( $voter_email ) . '%' ) );
+				$data['_voter_email'] = $voter_email;
+				// Match the stored "_voter_email":"<address>" pair exactly. A bare %address% search
+				// also matched longer addresses (a@b.com inside xa@b.com) and other fields.
+				$email_needle     = substr( wp_json_encode( array( '_voter_email' => $voter_email ), JSON_UNESCAPED_UNICODE ), 1, -1 );
+				$voted_with_email = $wpdb->get_var( $wpdb->prepare( "SELECT COUNT(id) FROM $table_name WHERE form_id = %d AND entry_data LIKE %s", $form_id, '%' . $wpdb->esc_like( $email_needle ) . '%' ) );
 				if ( $voted_with_email > 0 ) {
 					return new WP_Error( 'already_voted', 'A vote has already been recorded with this email address.', array( 'status' => 403 ) );
 				}
@@ -396,7 +426,9 @@ class DominoForm_Rest_Entries {
 					continue;
 				}
 
-				$max_size_mb = ! empty( $field_def['maxFileSize'] ) ? floatval( $field_def['maxFileSize'] ) : 10;
+				// A field's own limits win; otherwise Global Settings > Forms & Entries applies.
+				$max_size_mb = ! empty( $field_def['maxFileSize'] ) ? floatval( $field_def['maxFileSize'] ) : max( 1, floatval( isset( $global['maxUploadSizeMB'] ) ? $global['maxUploadSizeMB'] : 10 ) );
+				$allowed_ext_rule = ! empty( $field_def['allowedExtensions'] ) ? $field_def['allowedExtensions'] : ( isset( $global['allowedFileTypes'] ) ? $global['allowedFileTypes'] : '' );
 				$max_bytes   = $max_size_mb * 1024 * 1024;
 
 				$uploaded_urls = array();
@@ -417,8 +449,8 @@ class DominoForm_Rest_Entries {
 					}
 
 					// Validate allowed extensions if configured
-					if ( ! empty( $field_def['allowedExtensions'] ) ) {
-						$allowed = array_map( 'trim', explode( ',', strtolower( $field_def['allowedExtensions'] ) ) );
+					if ( trim( (string) $allowed_ext_rule ) !== '' ) {
+						$allowed = array_map( 'trim', explode( ',', strtolower( $allowed_ext_rule ) ) );
 						$clean_allowed = array_map( function( $item ) { return ltrim( $item, '.' ); }, $allowed );
 						if ( ! in_array( $ext, $clean_allowed, true ) ) {
 							return new WP_Error( 'file_type_invalid', sprintf( 'File extension ".%s" is not permitted for %s.', $ext, esc_html( !empty($field_def['label']) ? $field_def['label'] : 'File Upload' ) ), array( 'status' => 400 ) );
@@ -584,7 +616,7 @@ class DominoForm_Rest_Entries {
 			$user_id = 0;
 		}
 
-		$stored_ip = ( isset( $form_settings['storeIp'] ) && $form_settings['storeIp'] === false ) ? '' : $ip_address;
+		$stored_ip = ( ( isset( $form_settings['storeIp'] ) && $form_settings['storeIp'] === false ) || ( isset( $global['enableIpLogging'] ) && $global['enableIpLogging'] === false ) ) ? '' : $ip_address;
 		$stored_ua = ( isset( $form_settings['storeUserAgent'] ) && $form_settings['storeUserAgent'] === false ) ? '' : substr( $user_agent, 0, 500 );
 
 		// 9. Insert Record into Database
@@ -648,7 +680,10 @@ class DominoForm_Rest_Entries {
 		);
 
 		if ( isset( $schema['type'] ) && $schema['type'] === 'poll' ) {
-			$response_payload['poll_results']    = $this->calculate_poll_tally( $form_id, $schema );
+			// Only hand back the standings when this poll lets voters see them.
+			if ( $this->poll_results_are_public( $form_settings, true ) ) {
+				$response_payload['poll_results'] = $this->calculate_poll_tally( $form_id, $schema );
+			}
 			$response_payload['success_title']   = ! empty( $form_settings['successTitle'] ) ? $form_settings['successTitle'] : 'Thank You!';
 			$response_payload['success_message'] = ! empty( $form_settings['successMessage'] ) ? $form_settings['successMessage'] : 'Your vote has been recorded successfully.';
 			$response_payload['redirect_url']    = ! empty( $form_settings['redirectUrl'] ) ? esc_url_raw( $form_settings['redirectUrl'] ) : '';
@@ -740,6 +775,31 @@ class DominoForm_Rest_Entries {
 	 * Evaluates whether a field is visible based on conditional logic rules.
 	 */
 	private function is_field_visible_server( $field, $all_fields, $data ) {
+		// Survey questions keep their rules at the top level (conditionalRules / conditionalAction /
+		// conditionalLogicType, each rule using `condition`), mirroring SurveyEngine's isQuestionVisible.
+		// Without this, a required survey question hidden by its rules was treated as visible here and
+		// the submission failed with "Required field missing".
+		if ( ( empty( $field['conditionalLogic'] ) || empty( $field['conditionalLogic']['enabled'] ) )
+			&& ! empty( $field['conditionalRules'] ) && is_array( $field['conditionalRules'] ) ) {
+			$survey_rules = array();
+			foreach ( $field['conditionalRules'] as $sr ) {
+				if ( ! is_array( $sr ) ) {
+					continue;
+				}
+				$survey_rules[] = array(
+					'fieldId'  => isset( $sr['fieldId'] ) ? $sr['fieldId'] : '',
+					'operator' => isset( $sr['condition'] ) ? $sr['condition'] : ( isset( $sr['operator'] ) ? $sr['operator'] : 'equals' ),
+					'value'    => isset( $sr['value'] ) ? $sr['value'] : '',
+				);
+			}
+			$field['conditionalLogic'] = array(
+				'enabled'   => true,
+				'action'    => ! empty( $field['conditionalAction'] ) ? $field['conditionalAction'] : 'show',
+				'logicType' => ! empty( $field['conditionalLogicType'] ) ? $field['conditionalLogicType'] : 'all',
+				'rules'     => $survey_rules,
+			);
+		}
+
 		if ( empty( $field['conditionalLogic'] ) || empty( $field['conditionalLogic']['enabled'] ) ) {
 			return true;
 		}
@@ -989,7 +1049,7 @@ class DominoForm_Rest_Entries {
 			$subject = ! empty( $settings['emailSubject'] ) ? $replace_tags( $settings['emailSubject'] ) : $default_subject;
 
 			$site_name  = get_bloginfo( 'name' );
-			$from_name  = ! empty( $settings['emailFromName'] ) ? sanitize_text_field( $settings['emailFromName'] ) : $site_name;
+			$from_name  = ! empty( $settings['emailFromName'] ) ? sanitize_text_field( $settings['emailFromName'] ) : DominoForm_Global_Settings::default_from_name();
 			$global_set = get_option( 'dominoform_global_settings', array() );
 			$from_email = ! empty( $global_set['defaultFromEmail'] ) ? sanitize_email( $global_set['defaultFromEmail'] ) : get_option( 'admin_email' );
 
@@ -1031,10 +1091,13 @@ class DominoForm_Rest_Entries {
 				}
 				$body .= "</div>";
 				$body .= $fields_table;
-				$body .= "<p style='margin-top: 25px; font-size: 12px; color: #9ca3af;'>Powered by DominoForm Builder &bull; <a href='" . home_url() . "' style='color: #6366f1;'>" . home_url() . "</a></p>";
+				if ( trim( (string) DominoForm_Global_Settings::get( 'emailFooterText', '' ) ) === '' ) {
+					$body .= "<p style='margin-top: 25px; font-size: 12px; color: #9ca3af;'>Powered by DominoForm Builder &bull; <a href='" . home_url() . "' style='color: #6366f1;'>" . home_url() . "</a></p>";
+				}
 				$body .= "</body></html>";
 			}
 
+			list( $body, $headers ) = DominoForm_Global_Settings::prepare_email( $body, $headers );
 			wp_mail( $to, $subject, $body, $headers );
 		}
 
@@ -1050,7 +1113,7 @@ class DominoForm_Rest_Entries {
 			$ar_subject = ! empty( $settings['autoReplySubject'] ) ? $replace_tags( $settings['autoReplySubject'] ) : $default_ar_subject;
 
 			$site_name    = get_bloginfo( 'name' );
-			$ar_from_name = ! empty( $settings['autoReplyFromName'] ) ? sanitize_text_field( $settings['autoReplyFromName'] ) : $site_name;
+			$ar_from_name = ! empty( $settings['autoReplyFromName'] ) ? sanitize_text_field( $settings['autoReplyFromName'] ) : DominoForm_Global_Settings::default_from_name();
 			$global_set   = get_option( 'dominoform_global_settings', array() );
 			$from_email   = ! empty( $global_set['defaultFromEmail'] ) ? sanitize_email( $global_set['defaultFromEmail'] ) : get_option( 'admin_email' );
 
@@ -1084,6 +1147,7 @@ class DominoForm_Rest_Entries {
 			$ar_html .= "<p style='font-size: 12px; color: #9ca3af; margin: 0;'>Best regards,<br><strong style='color: #4b5563;'>" . esc_html( $site_name ) . "</strong></p>";
 			$ar_html .= "</div></body></html>";
 
+			list( $ar_html, $ar_headers ) = DominoForm_Global_Settings::prepare_email( $ar_html, $ar_headers );
 			wp_mail( $respondent_email, $ar_subject, $ar_html, $ar_headers );
 		}
 
@@ -1414,9 +1478,7 @@ class DominoForm_Rest_Entries {
 				return new WP_Error( 'not_found', 'Poll not found', array( 'status' => 404 ) );
 			}
 			$poll_settings = isset( $schema['settings'] ) && is_array( $schema['settings'] ) ? $schema['settings'] : array();
-			$results_public = ( ! isset( $poll_settings['showResultsAfterVote'] ) || $poll_settings['showResultsAfterVote'] !== false )
-				|| ! empty( $poll_settings['showResultsBeforeVote'] );
-			if ( ! $results_public ) {
+			if ( ! $this->poll_results_are_public( $poll_settings, true ) && ! $this->poll_results_are_public( $poll_settings, false ) ) {
 				return new WP_Error( 'results_hidden', 'Results for this poll are not public.', array( 'status' => 403 ) );
 			}
 		}
@@ -1425,11 +1487,43 @@ class DominoForm_Rest_Entries {
 		return rest_ensure_response( $results );
 	}
 
+	/**
+	 * Whether voters may see a poll's standings, combining the poll's own toggles with
+	 * Global Settings > Polls > Results Visibility ("admin_only" hides them everywhere,
+	 * "always" shows them before and after voting).
+	 *
+	 * @param array $poll_settings The poll schema's settings.
+	 * @param bool  $after_vote    True for the post-vote screen, false for before voting.
+	 */
+	private function poll_results_are_public( $poll_settings, $after_vote ) {
+		$visibility = DominoForm_Global_Settings::get( 'pollResultsVisibility', 'after_vote' );
+		if ( $visibility === 'admin_only' ) {
+			return false;
+		}
+		if ( $visibility === 'always' ) {
+			return true;
+		}
+		if ( $after_vote ) {
+			return ! isset( $poll_settings['showResultsAfterVote'] ) || $poll_settings['showResultsAfterVote'] !== false;
+		}
+		return ! empty( $poll_settings['showResultsBeforeVote'] );
+	}
+
 	public function reset_poll_votes( $request ) {
 		global $wpdb;
 		$form_id = intval( $request->get_param( 'id' ) );
 		if ( ! $form_id ) {
 			return new WP_Error( 'invalid_id', 'Invalid Poll ID', array( 'status' => 400 ) );
+		}
+		// Only polls: this used to delete the entries of whatever form ID it was given.
+		$post = get_post( $form_id );
+		$schema_json = $post ? get_post_meta( $form_id, '_dominoform_schema', true ) : '';
+		$schema      = is_string( $schema_json ) ? json_decode( $schema_json, true ) : $schema_json;
+		if ( is_string( $schema ) ) {
+			$schema = json_decode( $schema, true );
+		}
+		if ( ! $post || $post->post_type !== 'dominoform' || ! is_array( $schema ) || ! isset( $schema['type'] ) || $schema['type'] !== 'poll' ) {
+			return new WP_Error( 'not_a_poll', 'Votes can only be reset for polls.', array( 'status' => 400 ) );
 		}
 		$table_name = $wpdb->prefix . 'dominoform_entries';
 		$deleted = $wpdb->delete( $table_name, array( 'form_id' => $form_id ), array( '%d' ) );

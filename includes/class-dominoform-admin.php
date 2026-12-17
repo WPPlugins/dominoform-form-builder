@@ -240,6 +240,25 @@ class DominoForm_Admin {
 				'currentPage'        => isset( $_GET['page'] ) ? sanitize_text_field( wp_unslash( $_GET['page'] ) ) : 'dominoform',
 				'isPro'              => DominoForm_License::is_pro(),
 				'showCampaignBanner' => ! DominoForm_License::is_pro() && $this->is_campaign_active(),
+				// Public URL bases and Global Settings defaults the builders use for new items and links.
+				'slugs'              => array(
+					'survey' => DominoForm_Global_Settings::get( 'surveySlug', 'survey' ) ?: 'survey',
+					'quiz'   => DominoForm_Global_Settings::get( 'quizSlug', 'quiz' ) ?: 'quiz',
+					'poll'   => DominoForm_Global_Settings::get( 'pollSlug', 'poll' ) ?: 'poll',
+				),
+				'defaults'           => array(
+					'quizPassingScore'    => intval( DominoForm_Global_Settings::get( 'quizDefaultPassingScore', 60 ) ),
+					'quizDuration'        => intval( DominoForm_Global_Settings::get( 'quizDefaultDuration', 30 ) ),
+					'quizAntiCheat'       => DominoForm_Global_Settings::get( 'quizAntiCheatDefault', true ) !== false,
+					'quizNegative'        => (bool) DominoForm_Global_Settings::get( 'quizNegativeDefault', false ),
+					'quizShuffleOptions'  => DominoForm_Global_Settings::get( 'quizShuffleOptionsDefault', true ) !== false,
+					'quizCertificate'     => (bool) DominoForm_Global_Settings::get( 'quizCertificateEnabled', false ),
+					'surveyProgressBar'   => DominoForm_Global_Settings::get( 'surveyProgressBar', 'percentage' ),
+					'surveyAutoAdvance'   => DominoForm_Global_Settings::get( 'surveyAutoAdvance', true ) !== false,
+					'pollVoteRestriction' => DominoForm_Global_Settings::get( 'pollVoteRestriction', 'ip_and_cookie' ),
+					'pollResultsVisibility' => DominoForm_Global_Settings::get( 'pollResultsVisibility', 'after_vote' ),
+					'pollAnimation'       => DominoForm_Global_Settings::get( 'pollAnimation', true ) !== false,
+				),
 			) );
 
 			echo '<style>
